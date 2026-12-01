@@ -1402,7 +1402,18 @@ export class LogisticsService {
     const orderDir =
       (sortDir || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
-    // ── 8. Single SQL Query Execution ───────────────────────────────────────
+    const hasFreightRouteFilter = [
+      origin && origin !== 'all' ? origin : undefined,
+      destination && destination !== 'all' ? destination : undefined,
+      originCountry,
+      originCity,
+      originPlace,
+      destinationCountry,
+      destinationCity,
+      destinationPlace,
+      zipCode,
+    ].some((value) => Boolean(value?.trim()));
+
     const { rows, count } = await this.quoteModel.findAndCountAll({
       where: quoteWhere,
       include: [
@@ -1414,11 +1425,12 @@ export class LogisticsService {
         },
         { model: Partner, as: 'seller', attributes: ['id', 'entityName'] },
         { model: PaymentTerm, as: 'paymentTerm' },
-        { model: FreightQuoteCharge, as: 'charges' },
+        { model: FreightQuoteCharge, as: 'charges', separate: true },
         {
           model: FreightQuoteContainerRate,
           as: 'containerRates',
-          include: ['charges'],
+          separate: true,
+          include: [{ association: 'charges', separate: true }],
         },
         {
           model: Logistics,
@@ -1462,6 +1474,7 @@ export class LogisticsService {
                   model: TransportDetail,
                   as: 'transportDetails',
                   required: false,
+                  separate: true,
                 },
               ],
             },
@@ -1475,10 +1488,12 @@ export class LogisticsService {
         {
           model: this.sequelize.models.FreightRoute,
           as: 'freightRoutes',
+          ...(hasFreightRouteFilter ? {} : { separate: true }),
           include: [
             {
               model: this.sequelize.models.FreightRate,
               as: 'rates',
+              separate: true,
               include: ['partner'],
             },
           ],

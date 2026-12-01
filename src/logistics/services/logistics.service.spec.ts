@@ -126,7 +126,46 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     expect(businessReferenceCondition.attribute.col).toBe(
       'businessTransaction.business_reference',
     );
-    expect(businessReferenceCondition.logic[Op.iLike]).toBe('%86684%');
+    expect(businessReferenceCondition.logic[Op.iLike]).toBe('%86684%'    );
+  });
+
+  it('loads collection associations separately for quote listing pagination', async () => {
+    await service.getAllFreightQuotes({}, 1);
+
+    const includes = mockQuoteModel.findAndCountAll.mock.calls[0][0].include;
+    const charges = includes.find((include: any) => include.as === 'charges');
+    const containerRates = includes.find(
+      (include: any) => include.as === 'containerRates',
+    );
+    const logistics = includes.find((include: any) => include.as === 'logistics');
+    const enquiry = logistics.include.find(
+      (include: any) => include.as === 'enquiry',
+    );
+    const routes = includes.find(
+      (include: any) => include.as === 'freightRoutes',
+    );
+
+    expect(charges.separate).toBe(true);
+    expect(containerRates.separate).toBe(true);
+    expect(containerRates.include[0].separate).toBe(true);
+    expect(
+      enquiry.include.find((include: any) => include.as === 'transportDetails')
+        .separate,
+    ).toBe(true);
+    expect(routes.separate).toBe(true);
+    expect(routes.include[0].separate).toBe(true);
+  });
+
+  it('keeps freight routes joined when a route filter requires the association', async () => {
+    await service.getAllFreightQuotes({ origin: 'Hamburg' }, 1);
+
+    const includes = mockQuoteModel.findAndCountAll.mock.calls[0][0].include;
+    const routes = includes.find(
+      (include: any) => include.as === 'freightRoutes',
+    );
+
+    expect(routes.separate).toBeUndefined();
+    expect(routes.include[0].separate).toBe(true);
   });
 
   it('should route tab=purchase-contracts directly to findPurchaseContractsQueue', async () => {
