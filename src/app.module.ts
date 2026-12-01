@@ -432,10 +432,12 @@ import {
             const redactedSql = sql
               .replace(/'(?:''|[^'])*'/g, "'[redacted]'")
               .replace(/\b\d+(?:\.\d+)?\b/g, '?')
-              .replace(/\s+/g, ' ')
-              .slice(0, 1000);
+              .replace(/\s+/g, ' ');
+            const loggedSql = isDevelopment
+              ? redactedSql
+              : redactedSql.slice(0, 1000);
             databaseLogger.warn(
-              `Slow query (${durationMs.toFixed(1)}ms): ${redactedSql}`,
+              `Slow query (${durationMs.toFixed(1)}ms): ${loggedSql}`,
             );
           },
           retryAttempts: 0,
