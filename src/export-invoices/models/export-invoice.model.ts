@@ -242,7 +242,6 @@ export class ExportInvoice extends Model<ExportInvoice> {
   @Column({ field: 'bank_details', type: DataType.JSONB })
   declare bankDetails: BankDetailsSnapshot | null;
 
-  @Default('WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.')
   @AllowNull(true)
   @Column({ type: DataType.TEXT })
   declare declaration: string;
@@ -299,4 +298,3 @@ export class ExportInvoice extends Model<ExportInvoice> {
   @Column({ field: 'updated_at' })
   declare updatedAt: Date;
 }
-

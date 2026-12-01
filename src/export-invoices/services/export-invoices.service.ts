@@ -35,6 +35,24 @@ import {
   resolveBusinessTransactionId,
 } from '../../system/utils/business-reference-query.util';
 
+function getBagWeightKg(item: any): number {
+  const specificationWeight = Number(item?.bagSpecification?.size);
+  if (Number.isFinite(specificationWeight) && specificationWeight > 0) {
+    return specificationWeight;
+  }
+
+  const packingTypeName = String(
+    item?.packingType?.name || item?.bagSpecification?.packingType?.name || '',
+  );
+  const weightMatch = packingTypeName.match(
+    /(\d+(?:[.,]\d+)?)\s*(?:KG|KGS|KILOGRAMS?)/i,
+  );
+  if (!weightMatch) return 0;
+
+  const weight = Number(weightMatch[1].replace(',', '.'));
+  return Number.isFinite(weight) && weight > 0 ? weight : 0;
+}
+
 @Injectable()
 export class ExportInvoicesService {
   private readonly logger = new Logger(ExportInvoicesService.name);
@@ -89,6 +107,72 @@ export class ExportInvoicesService {
     return 'SC000000';
   }
 
+  private resolveItemOrigins(contract?: any): string {
+    const origins = Array.isArray(contract?.items)
+      ? contract.items
+          .map((item: any) => String(item?.origin || '').trim())
+          .filter((origin: string, index: number, all: string[]) =>
+            Boolean(origin) &&
+            all.findIndex(
+              (candidate) =>
+                candidate.toLocaleLowerCase() === origin.toLocaleLowerCase(),
+            ) === index,
+          )
+          .map((origin: string) => origin.toUpperCase())
+      : [];
+
+    return origins.join(', ');
+  }
+
+  private resolveStuffingTransport(
+    stuffingRecords: any[],
+    contract?: any,
+  ): {
+    mode: string;
+    carriageBy: string;
+    vessel: string;
+    voyage: string;
+  } {
+    const record = stuffingRecords.find((item) => item) || null;
+    const overrides = record?.freightOverrides || {};
+    const autoData =
+      record?.autoPopulatedData &&
+      typeof record.autoPopulatedData === 'object'
+        ? record.autoPopulatedData
+        : {};
+    const hasTrucks = stuffingRecords.some(
+      (item) =>
+        Array.isArray(item?.trucks) &&
+        item.trucks.some((truck: any) => String(truck?.truckNo || '').trim()),
+    );
+    const rawMode = String(
+      overrides.shipmentMode ||
+      (hasTrucks
+        ? 'ROAD'
+        : autoData.transportMode ||
+          contract?.originTransportMode ||
+          contract?.transportMode ||
+          ''),
+    ).trim();
+    const mode = normalizeTransportMode(rawMode);
+
+    let carriageBy = 'ROAD';
+    if (mode === 'SEA' || mode === 'BULK' || mode === 'OTHER') {
+      carriageBy = 'SHIP';
+    } else if (mode === 'RAIL') {
+      carriageBy = 'RAIL';
+    } else if (mode === 'AIR') {
+      carriageBy = 'AIR';
+    }
+
+    return {
+      mode,
+      carriageBy,
+      vessel: String(overrides.vessel || autoData.vessel || '').trim(),
+      voyage: String(overrides.voyage || autoData.voyage || '').trim(),
+    };
+  }
+
   /**
    * Initializes Export Invoice data automatically mapped from ERP:
    * Sales Contract -> Purchase Contract -> Shipment -> Stuffing Execution -> Invoice
@@ -109,8 +193,16 @@ export class ExportInvoicesService {
               as: 'items',
               include: [
                 { model: Product, as: 'product' },
+                { model: BagType, as: 'bagType' },
                 { model: PackingType, as: 'packingType' },
-                { model: BagSpecification, as: 'bagSpecification' },
+                {
+                  model: BagSpecification,
+                  as: 'bagSpecification',
+                  include: [
+                    { model: BagType, as: 'bagType' },
+                    { model: PackingType, as: 'packingType' },
+                  ],
+                },
               ],
             },
           ],
@@ -202,6 +294,16 @@ export class ExportInvoicesService {
 
     const truckNumbers = Array.from(truckSet);
     const containerNumbers = Array.from(containerSet);
+    const stuffingTransport = this.resolveStuffingTransport(
+      stuffing ? [stuffing] : [],
+      contract,
+    );
+    const isShipMovement =
+      stuffingTransport.mode === 'SEA' ||
+      stuffingTransport.mode === 'BULK' ||
+      stuffingTransport.mode === 'OTHER';
+    const resolvedTruckNumbers = isShipMovement ? [] : truckNumbers;
+    const resolvedContainerNumbers = containerNumbers;
 
     // 3. Parties Mapping
     // Seller: Sales Contract Seller
@@ -252,9 +354,11 @@ export class ExportInvoicesService {
     const contractItems = contract.items || [];
     const goodsItems = contractItems.map((item: any, idx: number) => {
       const product = item.product || {};
-      const packing = item.packingType?.name || 'Bags';
-      const bagSpec = item.bagSpecification?.name || '';
-      const bagSize = Number(item.bagSpecification?.size || 50);
+      const packing = String(item.packingType?.name || '').trim();
+      const bagType = String(
+        item.bagType?.name || item.bagSpecification?.bagType?.name || '',
+      ).trim();
+      const bagSize = getBagWeightKg(item);
 
       const qty = Number(shipment.quantity || item.quantity || 0);
       const rate = Number(item.unitPrice || 0);
@@ -262,11 +366,23 @@ export class ExportInvoicesService {
 
       // Calculate package count if bags
       let packageText = '';
+      const packingLines = ['PACKING:'];
+      if (bagType) packingLines.push(bagType.toUpperCase());
+      if (packing) {
+        packingLines.push(
+          packing.toUpperCase() === 'BULK'
+            ? 'IN BULK'
+            : `OF ${packing.toUpperCase()} EACH`,
+        );
+      }
       if (bagSize > 0 && qty > 0) {
         const bagCount = Math.round((qty * 1000) / bagSize);
-        packageText = `${bagCount} BAGS\nPACKING:\n${packing.toUpperCase()}`;
+        packageText = `${bagCount} BAGS\n${packingLines.join('\n')}`;
       } else {
-        packageText = `22 BAGS\nPACKING:\nBIG BAGS`;
+        packageText =
+          packing.toUpperCase() === 'BULK'
+            ? 'IN BULK'
+            : packingLines.join('\n');
       }
 
       const containerStr =
@@ -276,13 +392,26 @@ export class ExportInvoicesService {
             ? `${shipment.noOfContainers} Container(s)`
             : '';
 
-      const truckPart =
-        truckNumbers.length > 0 ? `\n\nTRUCK NO:\n${truckNumbers.join('\n')}` : '';
+      const transportPart = isShipMovement
+        ? [
+            stuffingTransport.vessel
+              ? `VESSEL: ${stuffingTransport.vessel}`
+              : '',
+            stuffingTransport.voyage
+              ? `VOYAGE: ${stuffingTransport.voyage}`
+              : '',
+          ].filter(Boolean).join('\n')
+        : resolvedTruckNumbers.length > 0
+          ? `\n\nTRUCK NO:\n${resolvedTruckNumbers.join('\n')}`
+          : '';
+      const truckPart = transportPart ? `\n\n${transportPart}` : '';
       const marksAndNos = `${item.marking || 'BIG BAGS'}${truckPart}`;
 
       const truckPrefix =
-        truckNumbers.length > 0 ? `${truckNumbers.length} TRUCK CONTAIN\n` : '';
-      const descriptionOfGoods = `${truckPrefix}${product.name || 'COMMODITY'}\n${item.quality ? item.quality + '\n' : ''}${item.origin ? item.origin + ' ORIGIN' : 'KAZAK ORIGIN'}`.trim();
+        resolvedTruckNumbers.length > 0
+          ? `${resolvedTruckNumbers.length} TRUCK CONTAIN\n`
+          : '';
+      const descriptionOfGoods = `${truckPrefix}${product.name || 'COMMODITY'}\n${item.quality ? item.quality + '\n' : ''}${item.origin ? item.origin + ' ORIGIN' : ''}`.trim();
 
       return {
         id: item.id || idx + 1,
@@ -339,10 +468,6 @@ export class ExportInvoicesService {
       .filter(Boolean)
       .join('\n');
 
-    // 6. Bank Details dropdown with dummy options
-    const availableBanks = await this.bankProvider.getAvailableBanks(currency);
-    const defaultBank = availableBanks[0] || null;
-
     // 7. Preview next invoice number (shared numbering helper)
     const companyId = shipment.companyId || contract.companyId || (user?.companyId ?? null);
     const exportCommercialCode = this.resolveExportCommercialCode(contract);
@@ -387,14 +512,12 @@ export class ExportInvoicesService {
       consigneeDetails,
       notifyPartyDetails,
       buyerOtherThanConsignee: null,
-      countryOfOrigin: contract.originCountry
-        ? contract.originCountry.toUpperCase()
-        : 'KAZAKHSTAN',
+      countryOfOrigin: this.resolveItemOrigins(contract),
       countryOfFinalDestination: contract.destinationCountry
         ? contract.destinationCountry.toUpperCase()
         : '',
       termsOfDeliveryPayment,
-      carriageBy: 'ROAD',
+      carriageBy: stuffingTransport.carriageBy,
       placeOfLoading,
       placeOfUnloading:
         contract.destinationLocationName ||
@@ -405,18 +528,19 @@ export class ExportInvoicesService {
         contract.destinationCountry ||
         contract.deliveryPlace ||
         '',
-      truckNumbers,
-      containerNumbers,
+      truckNumbers: resolvedTruckNumbers,
+      containerNumbers: resolvedContainerNumbers,
       goodsItems,
       currency,
       totalQuantity,
       totalAmount,
       amountChargeable: totalAmount,
       amountInWords,
-      bankKey: defaultBank?.key || null,
-      bankDetails: defaultBank?.details || null,
-      availableBanks,
-      declaration: 'WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.',
+      bankKey: contract.bankDetails?.key || null,
+      bankDetails: contract.bankDetails || null,
+      declaration: this.resolveItemOrigins(contract)
+        ? `WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% ${this.resolveItemOrigins(contract)} ORIGIN.`
+        : '',
       signatureUrl: signatures.signatureUrl || null,
       stampUrl: signatures.stampUrl || null,
       signatoryName: signatures.signatoryName || 'Authorized Signatory',
@@ -424,6 +548,9 @@ export class ExportInvoicesService {
       remarks: '',
       metadata: {
         businessReference: businessRef,
+        shipmentMode: stuffingTransport.mode,
+        vessel: stuffingTransport.vessel,
+        voyage: stuffingTransport.voyage,
       },
     };
   }
@@ -1416,6 +1543,15 @@ export class ExportInvoicesService {
     }
     const truckNumbers = Array.from(truckSet);
     const containerNumbers = Array.from(containerSet);
+    const stuffingTransport = this.resolveStuffingTransport(
+      Array.from(stuffingByShipmentId.values()),
+      contract,
+    );
+    const isShipMovement =
+      stuffingTransport.mode === 'SEA' ||
+      stuffingTransport.mode === 'BULK' ||
+      stuffingTransport.mode === 'OTHER';
+    const resolvedTruckNumbers = isShipMovement ? [] : truckNumbers;
 
     // 3. Parties Mapping (from single Sales Contract)
     const sellerPartner = contract.seller;
@@ -1494,10 +1630,10 @@ export class ExportInvoicesService {
       bagTypeName: string,
       packingTypeName: string,
     ): string => {
-      if (totalBags <= 0) return 'IN BULK';
-      const lines = [`${totalBags} BAGS`, 'PACKING:'];
-      const bagUpper = bagTypeName.trim().toUpperCase();
       const packUpper = packingTypeName.trim().toUpperCase();
+      if (totalBags <= 0 && packUpper === 'BULK') return 'IN BULK';
+      const lines = totalBags > 0 ? [`${totalBags} BAGS`, 'PACKING:'] : ['PACKING:'];
+      const bagUpper = bagTypeName.trim().toUpperCase();
       if (bagUpper) lines.push(bagUpper);
       if (packUpper) {
         lines.push(packUpper === 'BULK' ? 'IN BULK' : `OF ${packUpper} EACH`);
@@ -1581,14 +1717,14 @@ export class ExportInvoicesService {
       const qualityKey = String(it?.quality || '')
         .trim()
         .toUpperCase();
-      const originKey = String(it?.origin || contract.originCountry || '')
+      const originKey = String(it?.origin || '')
         .trim()
         .toUpperCase();
       const overrideMarking =
         printOverrides[`marking_${itemIdx}`] ??
         (itemIdx === 0 ? printOverrides.marking_0 : '');
       const markingText = String(it?.marking || overrideMarking || '').trim();
-      const bagSize = Number(it?.bagSpecification?.size || 50);
+      const bagSize = getBagWeightKg(it);
 
       const sig = [
         contract.id,
@@ -1614,7 +1750,7 @@ export class ExportInvoicesService {
           packingTypeName,
           containerTypeLabel,
           unitPrice,
-          bagSize: bagSize > 0 ? bagSize : 50,
+          bagSize,
           markingText,
           contractItemQty: Number(it?.quantity || 0),
         });
@@ -1634,7 +1770,7 @@ export class ExportInvoicesService {
           .trim()
           .toUpperCase(),
         unitPrice: Number(primaryShipment.ratePerMt || 0),
-        bagSize: 50,
+        bagSize: 0,
         markingText: '',
         contractItemQty: 0,
       };
@@ -1660,15 +1796,10 @@ export class ExportInvoicesService {
             .reduce((sum, s) => sum + Number(s.quantity || 0), 0)
             .toFixed(3),
         );
-        const totalBags = bucketShipments.reduce((sum, s) => {
-          const shQty = Number(s.quantity || 0);
-          return (
-            sum +
-            (baseGroup.bagSize > 0 && shQty > 0
-              ? Math.round((shQty * 1000) / baseGroup.bagSize)
-              : 0)
-          );
-        }, 0);
+        const totalBags =
+          baseGroup.bagSize > 0 && qty > 0
+            ? Math.round((qty * 1000) / baseGroup.bagSize)
+            : 0;
         const containerCount = bucketShipments.reduce(
           (sum, s) =>
             sum + (Number(s.noOfContainers) > 0 ? Number(s.noOfContainers) : 1),
@@ -1817,12 +1948,10 @@ export class ExportInvoicesService {
           : modeStr.includes('SEA') ||
               modeStr.includes('OCEAN') ||
               modeStr.includes('CONTAINER')
-            ? 'SEA'
+            ? 'SHIP'
             : 'ROAD';
 
-    // 6. Bank Details & Invoice Number & Signatures
-    const availableBanks = await this.bankProvider.getAvailableBanks(currency);
-    const defaultBank = availableBanks[0] || null;
+    // 6. Invoice Number & Signatures
     const companyId =
       primaryShipment.companyId ||
       contract.companyId ||
@@ -1886,9 +2015,7 @@ export class ExportInvoicesService {
       consigneeDetails,
       notifyPartyDetails,
       buyerOtherThanConsignee: null,
-      countryOfOrigin: contract.originCountry
-        ? contract.originCountry.toUpperCase()
-        : 'KAZAKHSTAN',
+      countryOfOrigin: this.resolveItemOrigins(contract),
       countryOfFinalDestination: contract.destinationCountry
         ? contract.destinationCountry.toUpperCase()
         : '',
@@ -1902,7 +2029,7 @@ export class ExportInvoicesService {
         '',
       finalDestination:
         contract.destinationCountry || contract.deliveryPlace || '',
-      truckNumbers,
+      truckNumbers: resolvedTruckNumbers,
       containerNumbers,
       goodsItems,
       currency,
@@ -1910,11 +2037,11 @@ export class ExportInvoicesService {
       totalAmount,
       amountChargeable: totalAmount,
       amountInWords,
-      bankKey: defaultBank?.key || null,
-      bankDetails: defaultBank?.details || null,
-      availableBanks,
-      declaration:
-        'WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.',
+      bankKey: contract.bankDetails?.key || null,
+      bankDetails: contract.bankDetails || null,
+      declaration: this.resolveItemOrigins(contract)
+        ? `WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% ${this.resolveItemOrigins(contract)} ORIGIN.`
+        : '',
       signatureUrl: signatures.signatureUrl || null,
       stampUrl: signatures.stampUrl || null,
       signatoryName: signatures.signatoryName || 'Authorized Signatory',
@@ -1923,6 +2050,9 @@ export class ExportInvoicesService {
       metadata: {
         businessReference: businessRef,
         isMultiShipment: true,
+        shipmentMode: stuffingTransport.mode,
+        vessel: stuffingTransport.vessel,
+        voyage: stuffingTransport.voyage,
         stuffingGroupId: stuffingGroup?.id || null,
         stuffingGroupReference: stuffingGroup?.groupReference || null,
         shipmentIds,
@@ -1961,34 +2091,27 @@ export class ExportInvoicesService {
     const amountChargeable = dto.amountChargeable !== undefined ? Number(dto.amountChargeable) : finalTotalAmount;
     const words = dto.amountInWords || convertAmountToWords(amountChargeable, currency);
 
-    // Bank details resolution
     let bankDetails = dto.bankDetails;
-    if (!bankDetails && dto.bankKey) {
-      const opt = await this.bankProvider.getBankByKey(dto.bankKey);
-      if (opt) bankDetails = opt.details;
-    }
-    if (bankDetails) {
-      const formatted = bankDetails.formattedText || bankDetails.bankDetailsText || bankDetails.additionalDetails || '';
-      bankDetails = {
-        ...bankDetails,
-        formattedText: formatted,
-        bankDetailsText: formatted,
-        additionalDetails: formatted,
-      };
-    }
+    let bankKey = dto.bankDetails?.key || dto.bankKey || null;
 
     // Contract number & independent commercial code resolution for invoice numbering
     let contractNumber = dto.sellerOrderNo;
     let contractExportCommercialCode: string | null = null;
+    let resolvedCountryOfOrigin = String(dto.countryOfOrigin || '').trim();
     if (
       dto.salesContractId &&
       typeof this.contractModel?.findByPk === 'function'
     ) {
-      const sc = await this.contractModel.findByPk(dto.salesContractId);
+      const sc = await this.contractModel.findByPk(dto.salesContractId, {
+        include: [{ model: SalesContractItem, as: 'items' }],
+      });
       if (sc) {
         if (!contractNumber) contractNumber = sc.contractNumber;
         if (sc.exportCommercialCode) {
           contractExportCommercialCode = sc.exportCommercialCode;
+        }
+        if (!resolvedCountryOfOrigin) {
+          resolvedCountryOfOrigin = this.resolveItemOrigins(sc);
         }
       }
     }
@@ -2440,6 +2563,30 @@ export class ExportInvoicesService {
         }
       }
 
+      if (effectivePrimaryShipmentId) {
+        const primaryShipment = await this.shipmentModel.findByPk(
+          effectivePrimaryShipmentId,
+          txFindOpts,
+        );
+        if (!primaryShipment) {
+          throw new NotFoundException(
+            `Shipment #${effectivePrimaryShipmentId} not found`,
+          );
+        }
+        const shipmentContractId = Number(primaryShipment.salesContractId || 0);
+        if (
+          (dto.salesContractId &&
+            shipmentContractId !== Number(dto.salesContractId)) ||
+          (resolvedSalesContractId &&
+            shipmentContractId !== Number(resolvedSalesContractId))
+        ) {
+          throw new BadRequestException(
+            'Export Invoice Sales Contract must match the linked shipment.',
+          );
+        }
+        resolvedSalesContractId = shipmentContractId || null;
+      }
+
       // Allocate invoice number & sequence AFTER lock and duplicate/eligibility checks pass
       const resolvedInvoiceCode = this.resolveExportCommercialCode(
         {
@@ -2469,6 +2616,31 @@ export class ExportInvoicesService {
         );
       }
 
+      if (resolvedSalesContractId) {
+        const linkedContract = await this.contractModel.findByPk(
+          resolvedSalesContractId,
+          txFindOpts,
+        );
+        if (dto.bankDetails === undefined) {
+          bankDetails = linkedContract?.bankDetails || null;
+          bankKey = bankDetails?.key || null;
+        }
+      }
+      if (bankDetails) {
+        const formatted =
+          bankDetails.formattedText ||
+          bankDetails.bankDetailsText ||
+          bankDetails.additionalDetails ||
+          '';
+        bankDetails = {
+          ...bankDetails,
+          formattedText: formatted,
+          bankDetailsText: formatted,
+          additionalDetails: formatted,
+        };
+        bankKey = bankDetails.key || bankKey;
+      }
+
       const created = await this.invoiceModel.create(
         {
           companyId,
@@ -2489,7 +2661,7 @@ export class ExportInvoicesService {
           consigneeDetails: dto.consigneeDetails || null,
           notifyPartyDetails: dto.notifyPartyDetails || null,
           buyerOtherThanConsignee: dto.buyerOtherThanConsignee || null,
-          countryOfOrigin: dto.countryOfOrigin || 'Kazakhstan',
+          countryOfOrigin: resolvedCountryOfOrigin || null,
           countryOfFinalDestination: dto.countryOfFinalDestination || '',
           termsOfDeliveryPayment: dto.termsOfDeliveryPayment || '',
           carriageBy: dto.carriageBy || 'ROAD',
@@ -2504,11 +2676,13 @@ export class ExportInvoicesService {
           totalAmount: finalTotalAmount,
           amountChargeable,
           amountInWords: words,
-          bankKey: dto.bankKey || null,
+          bankKey,
           bankDetails: bankDetails || null,
           declaration:
             dto.declaration ||
-            'WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.',
+            (resolvedCountryOfOrigin
+              ? `WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% ${resolvedCountryOfOrigin.toUpperCase()} ORIGIN.`
+              : null),
           signatureUrl: dto.signatureUrl || null,
           stampUrl: dto.stampUrl || null,
           signatoryName: dto.signatoryName || null,
@@ -3201,6 +3375,14 @@ export class ExportInvoicesService {
    */
   async update(id: number, dto: UpdateExportInvoiceDto, user?: any) {
     const invoice = await this.findOne(id, user);
+    if (
+      dto.salesContractId !== undefined &&
+      Number(dto.salesContractId || 0) !== Number(invoice.salesContractId || 0)
+    ) {
+      throw new BadRequestException(
+        'An Export Invoice cannot be reassigned to a different Sales Contract.',
+      );
+    }
 
     // Recalculate totals if goodsItems updated
     if (dto.goodsItems) {
@@ -3227,10 +3409,21 @@ export class ExportInvoicesService {
       dto.amountInWords = dto.amountInWords || convertAmountToWords(dto.amountChargeable, curr);
     }
 
-    // Bank resolution if bankKey provided but no bankDetails
-    if (dto.bankKey && !dto.bankDetails) {
+    if (invoice.salesContractId && dto.bankDetails === undefined && !invoice.bankDetails) {
+      const linkedContract = await this.contractModel.findByPk(
+        invoice.salesContractId,
+      );
+      dto.bankDetails = linkedContract?.bankDetails || null;
+      dto.bankKey = linkedContract?.bankDetails?.key || null;
+    }
+
+    // Bank resolution for legacy invoices that are not linked to a Sales Contract.
+    if (!invoice.salesContractId && dto.bankKey && !dto.bankDetails) {
       const bankOpt = await this.bankProvider.getBankByKey(dto.bankKey);
       if (bankOpt) dto.bankDetails = bankOpt.details;
+    }
+    if (dto.bankDetails && dto.bankDetails.key) {
+      dto.bankKey = dto.bankDetails.key;
     }
     if (dto.bankDetails) {
       const formatted = dto.bankDetails.formattedText || dto.bankDetails.bankDetailsText || dto.bankDetails.additionalDetails || '';

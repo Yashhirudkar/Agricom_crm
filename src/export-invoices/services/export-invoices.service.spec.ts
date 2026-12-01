@@ -39,6 +39,26 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
       contractNumber: '00125',
       contractDate: '2026-08-01',
       currencyCode: 'USD',
+      bankDetails: {
+        key: 'NOSTRO_USD_9',
+        bankName: 'ICICI BANK LIMITED',
+        accountNumber: '123456789',
+        currency: 'USD',
+        selectedDomesticBankId: 3,
+        selectedCurrency: 'USD',
+        resolvedNostroBankId: 9,
+        domesticBank: {
+          id: 3,
+          bankName: 'ICICI BANK LIMITED',
+          accountNumber: '123456789',
+        },
+        nostroBank: {
+          id: 9,
+          bankName: 'Correspondent Bank',
+          accountNumber: '987654321',
+        },
+        formattedText: 'BANK DETAILS (USD)',
+      },
       originCountry: 'Kazakhstan',
       destinationCountry: 'UAE',
       originTransportMode: 'sea',
@@ -85,7 +105,13 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
       findByPk: jest.fn().mockResolvedValue(null),
     };
     mockShipmentModel = {
-      findByPk: jest.fn(),
+      findByPk: jest
+        .fn()
+        .mockImplementation((id: number) =>
+          Promise.resolve(
+            buildShipment(id, `SHIP-${id}`, 22, ''),
+          ),
+        ),
       findAll: jest.fn(),
     };
     mockContractModel = { findByPk: jest.fn(), findAll: jest.fn() };
@@ -149,6 +175,110 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
     expect(res.goodsItems[0].containerNo).toBe('CONT-21');
     expect(res.totalQuantity).toBe(22);
     expect(res.totalAmount).toBe(266662);
+    expect(res.bankDetails).toEqual(sh1.salesContract.bankDetails);
+    expect(res.bankKey).toBe(sh1.salesContract.bankDetails.key);
+  });
+
+  it('keeps an invoice bank override instead of replacing it with the contract bank', async () => {
+    const bankDetails = {
+      key: 'NOSTRO_USD_10',
+      bankName: 'Alternate Bank',
+      accountNumber: '987654321',
+      currency: 'USD',
+      formattedText: 'INVOICE BANK DETAILS',
+    };
+    mockContractModel.findByPk.mockResolvedValue({
+      id: 50,
+      contractNumber: '00125',
+      exportCommercialCode: '00125',
+      bankDetails,
+    });
+
+    await service.create(
+      {
+        salesContractId: 50,
+        shipmentId: 21,
+        bankKey: bankDetails.key,
+        bankDetails,
+        goodsItems: [],
+      } as any,
+      { id: 1, companyId: 1 },
+    );
+
+    expect(mockInvoiceModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bankKey: bankDetails.key,
+        bankDetails: expect.objectContaining(bankDetails),
+      }),
+      expect.any(Object),
+    );
+    expect(mockBankProvider.getAvailableBanks).not.toHaveBeenCalled();
+  });
+
+  it('uses the linked Sales Contract bank snapshot when no invoice override is provided', async () => {
+    const bankDetails = {
+      key: 'NOSTRO_USD_9',
+      bankName: 'ICICI BANK LIMITED',
+      accountNumber: '123456789',
+      currency: 'USD',
+      formattedText: 'BANK DETAILS (USD)',
+    };
+    mockContractModel.findByPk.mockResolvedValue({
+      id: 50,
+      contractNumber: '00125',
+      exportCommercialCode: '00125',
+      bankDetails,
+    });
+
+    await service.create(
+      {
+        salesContractId: 50,
+        shipmentId: 21,
+        goodsItems: [],
+      } as any,
+      { id: 1, companyId: 1 },
+    );
+
+    expect(mockInvoiceModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bankKey: bankDetails.key,
+        bankDetails: expect.objectContaining(bankDetails),
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it('rejects an invoice whose Sales Contract does not match its shipment', async () => {
+    await expect(
+      service.create(
+        {
+          salesContractId: 99,
+          shipmentId: 21,
+          goodsItems: [],
+        } as any,
+        { id: 1, companyId: 1 },
+      ),
+    ).rejects.toThrow(
+      'Export Invoice Sales Contract must match the linked shipment.',
+    );
+    expect(mockInvoiceNumberService.consumeNextNumber).not.toHaveBeenCalled();
+  });
+
+  it('calculates package count from MT quantity and KG packing type', async () => {
+    const shipment = buildShipment(21, '00125/1/C1/AUG/26', 84, 'TRK-1');
+    shipment.salesContract.items[0].packingType = {
+      id: 25,
+      name: '25 KG',
+    };
+    mockShipmentModel.findByPk.mockResolvedValue(shipment);
+
+    const result: any = await service.initFromShipment(21, { companyId: 1 });
+
+    expect(result.goodsItems[0]).toMatchObject({
+      quantity: 84,
+      noAndKindOfPackages:
+        '3360 BAGS\nPACKING:\nNEW JUTE BAG WITH INNER\nOF 25 KG EACH',
+    });
   });
 
   it('merges combined identical shipments into one aggregated Goods row with exact Packages and Description formulas', async () => {
@@ -172,7 +302,7 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
     expect(res.goodsItems).toHaveLength(1);
     expect(res.goodsItems[0]).toMatchObject({
       containerNo: '',
-      noAndKindOfPackages: '880 BAGS\nPACKING:\nNEW JUTE BAG WITH INNER\nOF 15 KG EACH',
+      noAndKindOfPackages: '2933 BAGS\nPACKING:\nNEW JUTE BAG WITH INNER\nOF 15 KG EACH',
       descriptionOfGoods: '2 × 20 FT CONTAINERS\nOF\nBLACK MILLET',
       marksAndNos: '',
       quantity: 44,
@@ -375,7 +505,7 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
             shipmentReferences: ['00125/1/C1/AUG/26', '00125/2/C1/AUG/26'],
             marksAndNos: '00125/1/C1/AUG/26\n00125/2/C1/AUG/26',
             containerNo: '',
-            noAndKindOfPackages: '880 BAGS\nPACKING:\nNEW JUTE BAG WITH INNER\nOF 15 KG EACH',
+            noAndKindOfPackages: '2933 BAGS\nPACKING:\nNEW JUTE BAG WITH INNER\nOF 15 KG EACH',
             descriptionOfGoods: '2 × 20 FT CONTAINERS\nOF\nBLACK MILLET',
             quantity: 44,
             rate: 500,
@@ -415,6 +545,7 @@ describe('ExportInvoicesService - Single vs Combined Group Invoice', () => {
       expect(res.stuffingIds).toEqual([12, 14]);
       expect(res.shipmentIds).toEqual([21, 22]);
       expect(res.truckNumbers).toEqual(['MH31AB1111', 'MH31AB2222']);
+      expect(res.containerNumbers).toEqual(['CONT-21', 'CONT-22']);
       expect(res.goodsItems).toHaveLength(1);
       expect(res.totalQuantity).toBe(44);
       expect(res.invoiceNumber).toBe('EXP-001-00125');

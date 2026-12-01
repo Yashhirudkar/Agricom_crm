@@ -205,6 +205,10 @@ export class CreateSalesContractDto {
   brokerId?: number;
 
   @IsOptional()
+  @IsBoolean()
+  brokerSignatureRequired?: boolean;
+
+  @IsOptional()
   @IsString()
   currencyCode?: string;
 
@@ -339,6 +343,10 @@ export class CreateSalesContractDto {
   @IsOptional()
   @IsObject()
   printOverrides?: any;
+
+  @IsOptional()
+  @IsObject()
+  bankDetails?: Record<string, unknown>;
 
   @IsArray()
   @ValidateNested({ each: true })

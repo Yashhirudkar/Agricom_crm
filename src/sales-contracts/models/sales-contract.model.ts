@@ -31,6 +31,25 @@ import { TransportDetail } from '../../enquiries/models/transport-detail.model';
 import { PurchaseContract } from '../../purchase-contracts/models/purchase-contract.model';
 import { BusinessTransaction } from '../../system/models/business-transaction.model';
 
+export interface SalesContractBankDetailsSnapshot {
+  key?: string;
+  bankName: string;
+  accountNumber: string;
+  accountName?: string;
+  swiftCode?: string;
+  branch?: string;
+  currency?: string;
+  selectedDomesticBankId?: number;
+  selectedCurrency?: string;
+  resolvedNostroBankId?: number | null;
+  formattedText?: string;
+  bankDetailsText?: string;
+  additionalDetails?: string;
+  domesticBank?: Record<string, unknown> | null;
+  nostroBank?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
 @Table({
   tableName: 'sales_contracts',
   timestamps: true,
@@ -116,6 +135,11 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
 
   @BelongsTo(() => Partner, 'brokerId')
   declare broker: Partner;
+
+  @Default(false)
+  @AllowNull(false)
+  @Column({ field: 'broker_signature_required', type: DataType.BOOLEAN })
+  declare brokerSignatureRequired: boolean;
 
   @AllowNull(false)
   @Column({ field: 'currency_code', type: DataType.STRING(10) })
@@ -303,6 +327,10 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
   @AllowNull(true)
   @Column({ field: 'print_overrides', type: DataType.JSONB })
   declare printOverrides: any;
+
+  @AllowNull(true)
+  @Column({ field: 'bank_details', type: DataType.JSONB })
+  declare bankDetails: SalesContractBankDetailsSnapshot | null;
 
   @Default('Draft')
   @AllowNull(false)
