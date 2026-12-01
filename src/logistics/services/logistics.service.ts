@@ -381,11 +381,10 @@ export class LogisticsService {
           { enquiryNo: { [Op.iLike]: `%${s}%` } },
           { '$partner.entity_name$': { [Op.iLike]: `%${s}%` } },
           { '$product.name$': { [Op.iLike]: `%${s}%` } },
-          {
-            '$businessTransaction.businessReference$': {
-              [Op.iLike]: `%${s}%`,
-            },
-          },
+          Sequelize.where(
+            Sequelize.col('businessTransaction.business_reference'),
+            { [Op.iLike]: `%${s}%` },
+          ),
           {
             '$logistics.purchaseContract.contract_number$': {
               [Op.iLike]: `%${s}%`,
@@ -1135,6 +1134,14 @@ export class LogisticsService {
       product?: string;
       origin?: string;
       destination?: string;
+      originCountry?: string;
+      originCountryId?: string | number;
+      originCity?: string;
+      originPlace?: string;
+      destinationCountry?: string;
+      destinationCity?: string;
+      destinationPlace?: string;
+      zipCode?: string;
       dateFrom?: string;
       dateTo?: string;
       page?: number;
@@ -1153,6 +1160,14 @@ export class LogisticsService {
       product,
       origin,
       destination,
+      originCountry,
+      originCountryId,
+      originCity,
+      originPlace,
+      destinationCountry,
+      destinationCity,
+      destinationPlace,
+      zipCode,
       dateFrom,
       dateTo,
       page = 1,
@@ -1224,11 +1239,10 @@ export class LogisticsService {
         { '$product.name$': { [Op.iLike]: s } },
         { origin: { [Op.iLike]: s } },
         { destination: { [Op.iLike]: s } },
-        {
-          '$businessTransaction.businessReference$': {
-            [Op.iLike]: s,
-          },
-        },
+        Sequelize.where(
+          Sequelize.col('businessTransaction.business_reference'),
+          { [Op.iLike]: s },
+        ),
         { '$logistics.enquiry.enquiry_no$': { [Op.iLike]: s } },
         { '$logistics.enquiry.product.name$': { [Op.iLike]: s } },
         { '$logistics.enquiry.origin_city$': { [Op.iLike]: s } },
@@ -1279,6 +1293,84 @@ export class LogisticsService {
           { '$logistics.enquiry.destination_state$': { [Op.iLike]: dest } },
           { destination: { [Op.iLike]: dest } },
           { '$freightRoutes.destination$': { [Op.iLike]: dest } },
+        ],
+      });
+    }
+
+    const addLocationFilter = (
+      direction: 'origin' | 'destination',
+      country: string | undefined,
+      city: string | undefined,
+      place: string | undefined,
+    ) => {
+      const components = [country, city, place]
+        .map((value) => value?.trim())
+        .filter((value): value is string => Boolean(value));
+      if (components.length === 0) return;
+
+      const routeFields =
+        direction === 'origin'
+          ? ['origin', '$freightRoutes.origin$']
+          : ['destination', '$freightRoutes.destination$'];
+      const branches = routeFields.map((field) => ({
+        [Op.and]: components.map((value) => ({
+          [field]: { [Op.iLike]: `%${value}%` },
+        })),
+      }));
+
+      const enquiryFields: Record<string, string> =
+        direction === 'origin'
+          ? { city: '$logistics.enquiry.origin_city$', place: '$logistics.enquiry.origin_port$' }
+          : {
+              country: '$logistics.enquiry.destination_country$',
+              city: '$logistics.enquiry.destination_city$',
+              place: '$logistics.enquiry.destination_port$',
+            };
+      const enquiryConditions: any[] = [];
+      if (country && enquiryFields.country) {
+        enquiryConditions.push({
+          [enquiryFields.country]: { [Op.iLike]: `%${country.trim()}%` },
+        });
+      } else if (country && direction === 'origin' && originCountryId) {
+        enquiryConditions.push({
+          '$logistics.enquiry.origin_country_id$': String(originCountryId),
+        });
+      }
+      if (city && enquiryFields.city) {
+        enquiryConditions.push({
+          [enquiryFields.city]: { [Op.iLike]: `%${city.trim()}%` },
+        });
+      }
+      if (place && enquiryFields.place) {
+        enquiryConditions.push({
+          [enquiryFields.place]: { [Op.iLike]: `%${place.trim()}%` },
+        });
+      }
+      if (enquiryConditions.length === components.length) {
+        branches.push({ [Op.and]: enquiryConditions });
+      }
+
+      quoteWhereConditions.push({ [Op.or]: branches });
+    };
+
+    addLocationFilter('origin', originCountry, originCity, originPlace);
+    addLocationFilter(
+      'destination',
+      destinationCountry,
+      destinationCity,
+      destinationPlace,
+    );
+
+    if (zipCode?.trim()) {
+      const zip = `%${zipCode.trim()}%`;
+      quoteWhereConditions.push({
+        [Op.or]: [
+          { origin: { [Op.iLike]: zip } },
+          { destination: { [Op.iLike]: zip } },
+          { '$freightRoutes.origin$': { [Op.iLike]: zip } },
+          { '$freightRoutes.destination$': { [Op.iLike]: zip } },
+          { '$logistics.enquiry.origin_zip_code$': { [Op.iLike]: zip } },
+          { '$logistics.enquiry.destination_zip_code$': { [Op.iLike]: zip } },
         ],
       });
     }
@@ -1428,6 +1520,104 @@ export class LogisticsService {
       limit: Number(limit),
       totalPages: Math.ceil(count / Number(limit)),
     };
+  }
+
+  async getDirectQuoteLocationOptions(companyId: number = 1) {
+    const [quotes, portMasterRecords] = await Promise.all([
+      this.quoteModel.findAll({
+        where: { companyId, isDirect: true },
+        attributes: ['id', 'origin', 'destination'],
+        include: [
+          {
+            model: this.sequelize.models.FreightRoute,
+            as: 'freightRoutes',
+            attributes: ['origin', 'destination'],
+            required: false,
+          },
+        ],
+        order: [['createdAt', 'DESC']],
+      }),
+      (this.sequelize.models.Port as any).findAll({
+        where: { isActive: true },
+        attributes: ['portName'],
+        include: [
+          {
+            model: this.sequelize.models.Country,
+            as: 'country',
+            attributes: ['name'],
+            required: true,
+          },
+        ],
+      }),
+    ]);
+
+    const knownPlaces = new Set(
+      portMasterRecords.map(
+        (port: any) =>
+          `${String(port.country?.name || '').trim().toUpperCase()}|${String(port.portName || '').trim().toUpperCase()}`,
+      ),
+    );
+
+    type LocationRecord = {
+      countryName: string;
+      cityName: string;
+      portName: string;
+    };
+    const origin: LocationRecord[] = [];
+    const destination: LocationRecord[] = [];
+
+    const addLocation = (
+      records: LocationRecord[],
+      location: string | null | undefined,
+    ) => {
+      if (!location?.trim()) return;
+      const base = location.split(' - ')[0].trim();
+      const parts = base.split(',').map((part) => part.trim()).filter(Boolean);
+      if (parts.length === 0) return;
+
+      if (parts.length === 1) {
+        records.push({
+          portName: '',
+          cityName: '',
+          countryName: parts[0],
+        });
+        return;
+      }
+
+      if (parts.length === 2) {
+        const [name, countryName] = parts;
+        const isPortMasterPlace = knownPlaces.has(
+          `${countryName.toUpperCase()}|${name.toUpperCase()}`,
+        );
+        records.push({
+          portName: isPortMasterPlace ? name : '',
+          cityName: isPortMasterPlace ? '' : name,
+          countryName,
+        });
+        return;
+      }
+
+      records.push({
+        portName: parts[0],
+        cityName: parts.length >= 3 ? parts[1] : '',
+        countryName: parts.length >= 3 ? parts.slice(2).join(', ') : parts[1],
+      });
+    };
+
+    for (const quote of quotes) {
+      const routes = (quote as any).freightRoutes || [];
+      if (routes.length > 0) {
+        for (const route of routes) {
+          addLocation(origin, route.origin);
+          addLocation(destination, route.destination);
+        }
+      } else {
+        addLocation(origin, quote.origin);
+        addLocation(destination, quote.destination);
+      }
+    }
+
+    return { data: { origin, destination } };
   }
 
   private async attachPurchaseContractsToQuotes(

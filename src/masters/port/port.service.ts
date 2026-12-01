@@ -65,6 +65,11 @@ export class PortService {
       }
     }
 
+    const cityParam = query.cityName || query.city_name;
+    if (cityParam?.trim()) {
+      where.cityName = { [Op.iLike]: cityParam.trim() };
+    }
+
     // 3. Port Type Filter
     const portTypeParam = query.portType || query.port_type;
     if (portTypeParam && portTypeParam !== 'all') {
@@ -113,6 +118,7 @@ export class PortService {
 
       const orConditions: any[] = [
         { portName: { [Op.iLike]: q } },
+        { cityName: { [Op.iLike]: q } },
         { unlocode: { [Op.iLike]: q } },
         { portCode: { [Op.iLike]: q } },
       ];
@@ -275,6 +281,7 @@ export class PortService {
     const portType = (dto.port_type || dto.portType || 'SEA').toUpperCase();
     const portCode = (dto.port_code || dto.portCode || '').trim() || null;
     const unlocode = (dto.unlocode || '').trim().toUpperCase() || null;
+    const cityName = (dto.city_name || dto.cityName || '').trim() || null;
     const isActive =
       dto.is_active !== undefined
         ? dto.is_active
@@ -284,6 +291,7 @@ export class PortService {
 
     const newPort = await this.portModel.create({
       countryId,
+      cityName,
       portName,
       portCode,
       unlocode,
@@ -360,6 +368,9 @@ export class PortService {
 
     if (dto.port_code !== undefined || dto.portCode !== undefined) {
       port.portCode = (dto.port_code || dto.portCode || '').trim() || null;
+    }
+    if (dto.city_name !== undefined || dto.cityName !== undefined) {
+      port.cityName = (dto.city_name || dto.cityName || '').trim() || null;
     }
     if (dto.unlocode !== undefined) {
       port.unlocode = (dto.unlocode || '').trim().toUpperCase() || null;
@@ -510,6 +521,7 @@ export class PortService {
     rows: Array<{
       country: string;
       port_name: string;
+      city_name?: string;
       unlocode?: string;
       port_type?: string;
       shipping_line?: string;
@@ -527,6 +539,7 @@ export class PortService {
       const row = rows[index];
       const countryRaw = (row.country || '').trim();
       const portRaw = (row.port_name || '').trim();
+      const cityRaw = (row.city_name || '').trim() || null;
       const lineRaw = (row.shipping_line || '').trim();
 
       if (!countryRaw || !portRaw) {
@@ -589,6 +602,7 @@ export class PortService {
         if (!port) {
           port = await this.portModel.create({
             countryId: country.id,
+            cityName: cityRaw,
             portName: portRaw,
             unlocode: unlocode || null,
             portType: ['SEA', 'AIR', 'ICD', 'DRY_PORT'].includes(portType)
@@ -600,6 +614,10 @@ export class PortService {
         } else {
           // Update unlocode or type if provided
           let changed = false;
+          if (cityRaw && port.cityName !== cityRaw) {
+            port.cityName = cityRaw;
+            changed = true;
+          }
           if (unlocode && port.unlocode !== unlocode) {
             port.unlocode = unlocode;
             changed = true;
@@ -671,6 +689,7 @@ export class PortService {
 
     sheet.columns = [
       { header: 'Country', key: 'country', width: 22 },
+      { header: 'City', key: 'city_name', width: 22 },
       { header: 'Port Name', key: 'port_name', width: 25 },
       { header: 'UNLOCODE', key: 'unlocode', width: 16 },
       { header: 'Port Type', key: 'port_type', width: 14 },
@@ -700,6 +719,7 @@ export class PortService {
       if (lines.length === 0) {
         sheet.addRow({
           country: countryName,
+          city_name: p.cityName || '',
           port_name: p.portName,
           unlocode: p.unlocode || '',
           port_type: p.portType,
@@ -710,6 +730,7 @@ export class PortService {
         for (const line of lines) {
           sheet.addRow({
             country: countryName,
+            city_name: p.cityName || '',
             port_name: p.portName,
             unlocode: p.unlocode || '',
             port_type: p.portType,
@@ -735,6 +756,7 @@ export class PortService {
 
     sheet.columns = [
       { header: 'Country', key: 'country', width: 20 },
+      { header: 'City', key: 'city_name', width: 20 },
       { header: 'Port Name', key: 'port_name', width: 25 },
       { header: 'UNLOCODE', key: 'unlocode', width: 16 },
       { header: 'Port Type', key: 'port_type', width: 15 },

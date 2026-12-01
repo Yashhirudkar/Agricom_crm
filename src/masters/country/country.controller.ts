@@ -24,6 +24,11 @@ export class CountryController {
     return await this.service.findAll(query);
   }
 
+  @Get('location-options')
+  async getPortLocationOptions() {
+    return await this.service.getPortLocationOptions();
+  }
+
   @Get(':id')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     return await this.service.findOne(id);

@@ -34,6 +34,14 @@ export class CreatePortDto {
 
   @IsOptional()
   @IsString()
+  city_name?: string;
+
+  @IsOptional()
+  @IsString()
+  cityName?: string;
+
+  @IsOptional()
+  @IsString()
   port_code?: string;
 
   @IsOptional()

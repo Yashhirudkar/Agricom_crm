@@ -15,6 +15,14 @@ export class QueryPortDto {
 
   @IsOptional()
   @IsString()
+  cityName?: string;
+
+  @IsOptional()
+  @IsString()
+  city_name?: string;
+
+  @IsOptional()
+  @IsString()
   portType?: string;
 
   @IsOptional()

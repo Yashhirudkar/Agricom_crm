@@ -93,6 +93,8 @@ export class PortController {
             .toLowerCase()
             .replace(/[\s_-]+/g, '');
           if (val.includes('country')) colMap[colNumber] = 'country';
+          else if (val === 'city' || val.includes('cityname'))
+            colMap[colNumber] = 'city_name';
           else if (val.includes('portname') || val === 'port')
             colMap[colNumber] = 'port_name';
           else if (val.includes('unlocode')) colMap[colNumber] = 'unlocode';

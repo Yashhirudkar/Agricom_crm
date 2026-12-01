@@ -4,6 +4,7 @@ import { Op } from 'sequelize';
 describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
   let service: LogisticsService;
   let mockSequelize: any;
+  let mockQuoteModel: any;
   let mockTransportEnquiryHiddenModel: any;
   let mockEnquiryModel: any;
 
@@ -13,8 +14,21 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
         Company: {
           findByPk: jest.fn().mockResolvedValue({ id: 1, country: 'India' }),
         },
+        FreightRoute: {},
+        FreightRate: {},
+        Port: {
+          findAll: jest.fn().mockResolvedValue([
+            { portName: 'CHINGIRLAU', country: { name: 'KAZAKHSTAN' } },
+            { portName: 'PESSENBURGHEIM', country: { name: 'GERMANY' } },
+          ]),
+        },
+        Country: {},
       },
       query: jest.fn(),
+    };
+    mockQuoteModel = {
+      findAll: jest.fn().mockResolvedValue([]),
+      findAndCountAll: jest.fn().mockResolvedValue({ rows: [], count: 0 }),
     };
 
     mockTransportEnquiryHiddenModel = {
@@ -27,7 +41,7 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
 
     service = new LogisticsService(
       {} as any, // logisticsModel
-      {} as any, // quoteModel
+      mockQuoteModel,
       {} as any, // chargeMasterModel
       {} as any, // quoteChargeModel
       {} as any, // containerRateModel
@@ -45,6 +59,74 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any, // shipmentService
       {} as any, // readinessService
     );
+  });
+
+  it('builds location filter options only from saved direct quote routes', async () => {
+    mockQuoteModel.findAll.mockResolvedValue([
+      {
+        origin: '',
+        destination: '',
+        freightRoutes: [
+          {
+            origin: 'KAZAKHSTAN',
+            destination: 'GERMANY',
+          },
+          {
+            origin: 'CHINGIRLAU, KAZAKHSTAN',
+            destination: 'PESSENBURGHEIM, GERMANY - 86684',
+          },
+          {
+            origin: 'TOBOL VILLAGE, KAZAKHSTAN',
+            destination: 'KARAGANDA, KAZAKHSTAN',
+          },
+          {
+            origin: 'ALMATY PORT, ALMATY, KAZAKHSTAN',
+            destination: 'HAMBURG, HAMBURG, GERMANY',
+          },
+        ],
+      },
+    ]);
+
+    await expect(service.getDirectQuoteLocationOptions(7)).resolves.toEqual({
+      data: {
+        origin: [
+          { portName: '', cityName: '', countryName: 'KAZAKHSTAN' },
+          { portName: 'CHINGIRLAU', cityName: '', countryName: 'KAZAKHSTAN' },
+          { portName: '', cityName: 'TOBOL VILLAGE', countryName: 'KAZAKHSTAN' },
+          { portName: 'ALMATY PORT', cityName: 'ALMATY', countryName: 'KAZAKHSTAN' },
+        ],
+        destination: [
+          { portName: '', cityName: '', countryName: 'GERMANY' },
+          { portName: 'PESSENBURGHEIM', cityName: '', countryName: 'GERMANY' },
+          { portName: '', cityName: 'KARAGANDA', countryName: 'KAZAKHSTAN' },
+          { portName: 'HAMBURG', cityName: 'HAMBURG', countryName: 'GERMANY' },
+        ],
+      },
+    });
+    expect(mockQuoteModel.findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { companyId: 7, isDirect: true } }),
+    );
+  });
+
+  it('searches freight quotes using the mapped business_reference database column', async () => {
+    await service.getAllFreightQuotes({ search: '86684' }, 1);
+
+    const options = mockQuoteModel.findAndCountAll.mock.calls[0][0];
+    const searchCondition = options.where[Op.and].find((condition: any) =>
+      condition[Op.or]?.some(
+        (match: any) =>
+          match.attribute?.col === 'businessTransaction.business_reference',
+      ),
+    );
+    const businessReferenceCondition = searchCondition[Op.or].find(
+      (match: any) =>
+        match.attribute?.col === 'businessTransaction.business_reference',
+    );
+
+    expect(businessReferenceCondition.attribute.col).toBe(
+      'businessTransaction.business_reference',
+    );
+    expect(businessReferenceCondition.logic[Op.iLike]).toBe('%86684%');
   });
 
   it('should route tab=purchase-contracts directly to findPurchaseContractsQueue', async () => {
@@ -156,23 +238,21 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     const options = mockEnquiryModel.findAndCountAll.mock.calls[0][0];
     const conditions = options.where[Op.and];
     const searchCondition = conditions.find((condition: any) =>
-      condition[Op.or]?.some((match: any) =>
-        Object.prototype.hasOwnProperty.call(
-          match,
-          '$businessTransaction.businessReference$',
-        ),
+      condition[Op.or]?.some(
+        (match: any) =>
+          match.attribute?.col === 'businessTransaction.business_reference',
       ),
     );
 
     expect(searchCondition).toBeDefined();
-    expect(
-      searchCondition[Op.or].find((match: any) =>
-        Object.prototype.hasOwnProperty.call(
-          match,
-          '$businessTransaction.businessReference$',
-        ),
-      )['$businessTransaction.businessReference$'][Op.iLike],
-    ).toBe('%REF-123%');
+    const businessReferenceCondition = searchCondition[Op.or].find(
+      (match: any) =>
+        match.attribute?.col === 'businessTransaction.business_reference',
+    );
+    expect(businessReferenceCondition.logic[Op.iLike]).toBe('%REF-123%');
+    expect(businessReferenceCondition.attribute.col).toBe(
+      'businessTransaction.business_reference',
+    );
   });
 
   it('should not contain non-existent columns (st.transport_mode, sc.delivery_place) in executed SQL query', async () => {
@@ -1164,4 +1244,3 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     });
   });
 });
-

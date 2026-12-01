@@ -70,6 +70,38 @@ export class CountryService {
     });
   }
 
+  async getPortLocationOptions() {
+    const ports = await this.portModel.findAll({
+      where: { isActive: true },
+      attributes: ['id', 'countryId', 'cityName', 'portName', 'portType'],
+      include: [
+        {
+          model: Country,
+          as: 'country',
+          attributes: ['id', 'name'],
+          where: { isActive: true },
+          required: true,
+        },
+      ],
+      order: [
+        [{ model: Country, as: 'country' }, 'name', 'ASC'],
+        ['cityName', 'ASC'],
+        ['portName', 'ASC'],
+      ],
+    });
+
+    return {
+      data: ports.map((port) => ({
+        id: port.id,
+        countryId: port.countryId,
+        countryName: port.country.name,
+        cityName: port.cityName,
+        portName: port.portName,
+        portType: port.portType,
+      })),
+    };
+  }
+
   async findOne(id: number) {
     const country = await this.countryModel.findByPk(id, {
       include: [

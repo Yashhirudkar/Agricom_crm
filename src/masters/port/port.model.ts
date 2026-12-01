@@ -45,6 +45,10 @@ export class Port extends Model<Port> {
   declare portName: string;
 
   @AllowNull(true)
+  @Column({ field: 'city_name', type: DataType.STRING(150) })
+  declare cityName: string | null;
+
+  @AllowNull(true)
   @Column({ field: 'port_code', type: DataType.STRING(50) })
   declare portCode: string;
 

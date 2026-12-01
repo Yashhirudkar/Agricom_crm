@@ -58,6 +58,12 @@ export class LogisticsController {
     return this.service.createChargeMaster(dto);
   }
 
+  @Get('quotes/location-options')
+  @RequirePermission('logistics:view')
+  async getDirectQuoteLocationOptions(@Req() req: any) {
+    return this.service.getDirectQuoteLocationOptions(req.user?.companyId);
+  }
+
   // ─── All Freight Quotes (Centralized Repository) ──────────────────────────
   @Get('quotes')
   @RequirePermission('logistics:view')
@@ -72,6 +78,14 @@ export class LogisticsController {
       product?: string;
       origin?: string;
       destination?: string;
+      originCountry?: string;
+      originCountryId?: string;
+      originCity?: string;
+      originPlace?: string;
+      destinationCountry?: string;
+      destinationCity?: string;
+      destinationPlace?: string;
+      zipCode?: string;
       dateFrom?: string;
       dateTo?: string;
       page?: string;
@@ -85,6 +99,7 @@ export class LogisticsController {
     return this.service.getAllFreightQuotes(
       {
         ...query,
+        originCountryId: query.originCountryId,
         isPreferred:
           query.isPreferred === 'true'
             ? true

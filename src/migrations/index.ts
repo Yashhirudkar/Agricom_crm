@@ -96,6 +96,7 @@ import * as phase104 from './phase-104-stuffing-execution-groups';
 import * as phase105 from './phase-105-export-commercial-code';
 import * as phase106 from './phase-106-sales-contract-bank-details';
 import * as phase107 from './phase-107-broker-signature-option';
+import * as phase108 from './phase-108-add-city-to-ports';
 
 export interface MigrationPhase {
   phase: string;
@@ -207,4 +208,5 @@ export const ALL_PHASES: MigrationPhase[] = [
   phase105,
   phase106,
   phase107,
+  phase108,
 ];
