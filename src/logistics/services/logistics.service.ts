@@ -1430,7 +1430,13 @@ export class LogisticsService {
           model: FreightQuoteContainerRate,
           as: 'containerRates',
           separate: true,
-          include: [{ association: 'charges', separate: true }],
+          include: [
+            {
+              model: FreightQuoteCharge,
+              as: 'charges',
+              separate: true,
+            },
+          ],
         },
         {
           model: Logistics,
