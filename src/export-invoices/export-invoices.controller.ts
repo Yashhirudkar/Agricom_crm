@@ -28,6 +28,13 @@ import { RequireAnyPermission } from '../rbac/decorators/require-any-permission.
 export class ExportInvoicesController {
   constructor(private readonly service: ExportInvoicesService) {}
 
+  private resolveUserContext(req: any) {
+    const user = req?.user;
+    if (!user) return user;
+    if (user.companyId || !req?.activeCompanyId) return user;
+    return { ...user, companyId: req.activeCompanyId };
+  }
+
   /**
    * Pre-populates ERP data for an export invoice from a shipment:
    * Sales Contract -> Purchase Contract -> Shipment -> Stuffing Execution -> Invoice
@@ -43,7 +50,10 @@ export class ExportInvoicesController {
     @Param('shipmentId', ParseIntPipe) shipmentId: number,
     @Req() req: any,
   ) {
-    return this.service.initFromShipment(shipmentId, req.user);
+    return this.service.initFromShipment(
+      shipmentId,
+      this.resolveUserContext(req),
+    );
   }
 
   /**
@@ -60,7 +70,10 @@ export class ExportInvoicesController {
     @Param('stuffingGroupId', ParseIntPipe) stuffingGroupId: number,
     @Req() req: any,
   ) {
-    return this.service.initFromStuffingGroup(stuffingGroupId, req.user);
+    return this.service.initFromStuffingGroup(
+      stuffingGroupId,
+      this.resolveUserContext(req),
+    );
   }
 
   /**
@@ -77,7 +90,50 @@ export class ExportInvoicesController {
     @Query('shipmentIds') shipmentIds: string,
     @Req() req: any,
   ) {
-    return this.service.initFromMultiShipments(shipmentIds, req.user);
+    return this.service.initFromMultiShipments(
+      shipmentIds,
+      this.resolveUserContext(req),
+    );
+  }
+
+  /**
+   * Pre-populates combined Export Invoice data from multiple selected stuffingIds
+   */
+  @Get('init-stuffings')
+  @RequireAnyPermission(
+    'export_invoice:create',
+    'export_invoice:view',
+    'shipments:view',
+    'shipment_stuffing_execution:view',
+  )
+  async initFromMultiStuffings(
+    @Query('stuffingIds') stuffingIds: string,
+    @Req() req: any,
+  ) {
+    return this.service.initFromMultiStuffings(
+      stuffingIds,
+      this.resolveUserContext(req),
+    );
+  }
+
+  /**
+   * Pre-populates combined Export Invoice data from multiple executionGroupIds
+   */
+  @Get('init-groups')
+  @RequireAnyPermission(
+    'export_invoice:create',
+    'export_invoice:view',
+    'shipments:view',
+    'shipment_stuffing_execution:view',
+  )
+  async initFromExecutionGroups(
+    @Query('executionGroupIds') executionGroupIds: string,
+    @Req() req: any,
+  ) {
+    return this.service.initFromExecutionGroups(
+      executionGroupIds,
+      this.resolveUserContext(req),
+    );
   }
 
   /**
@@ -88,16 +144,18 @@ export class ExportInvoicesController {
     'export_invoice:view',
     'export_invoice:create',
     'shipments:view',
+    'shipment_stuffing_execution:view',
   )
   async previewNextNumber(
     @Query('contractNumber') contractNumber: string,
     @Query('manualSequence') manualSequence: string,
+    @Query('exportCommercialCode') exportCommercialCode: string,
     @Req() req: any,
   ) {
-    const companyId = req.user?.companyId || null;
+    const companyId = req.user?.companyId || req.activeCompanyId || null;
     return this.service.previewNextNumber(
       companyId,
-      contractNumber,
+      exportCommercialCode || contractNumber,
       manualSequence,
     );
   }
@@ -165,7 +223,7 @@ export class ExportInvoicesController {
   @Post()
   @RequireAnyPermission('export_invoice:create', 'export_invoice:view')
   async create(@Body() dto: CreateExportInvoiceDto, @Req() req: any) {
-    return this.service.create(dto, req.user);
+    return this.service.create(dto, this.resolveUserContext(req));
   }
 
   /**
@@ -174,7 +232,7 @@ export class ExportInvoicesController {
   @Get()
   @RequireAnyPermission('export_invoice:view', 'shipments:view')
   async findAll(@Query() query: QueryExportInvoiceDto, @Req() req: any) {
-    return this.service.findAll(query, req.user);
+    return this.service.findAll(query, this.resolveUserContext(req));
   }
 
   /**
@@ -183,7 +241,7 @@ export class ExportInvoicesController {
   @Get(':id')
   @RequireAnyPermission('export_invoice:view', 'shipments:view')
   async findOne(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    return this.service.findOne(id, req.user);
+    return this.service.findOne(id, this.resolveUserContext(req));
   }
 
   /**
@@ -196,7 +254,7 @@ export class ExportInvoicesController {
     @Body() dto: UpdateExportInvoiceDto,
     @Req() req: any,
   ) {
-    return this.service.update(id, dto, req.user);
+    return this.service.update(id, dto, this.resolveUserContext(req));
   }
 
   /**
@@ -205,7 +263,7 @@ export class ExportInvoicesController {
   @Delete(':id')
   @RequireAnyPermission('export_invoice:delete', 'export_invoice:update')
   async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    return this.service.remove(id, req.user);
+    return this.service.remove(id, this.resolveUserContext(req));
   }
 }
 

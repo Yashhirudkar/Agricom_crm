@@ -216,10 +216,12 @@ export class ShipmentService {
             const gId = Number(link?.stuffingGroupId);
             const invId = Number(link?.exportInvoice?.id || link?.exportInvoiceId);
             if (gId && invId && !exportInvoiceByGroupId.has(gId)) {
+              const invStatus = link?.exportInvoice?.status || null;
               exportInvoiceByGroupId.set(gId, {
                 exportInvoiceId: invId,
                 invoiceNumber: link?.exportInvoice?.invoiceNumber || null,
-              });
+                status: invStatus,
+              } as any);
             }
           }
         }
@@ -252,7 +254,7 @@ export class ShipmentService {
 
         if (groupShipmentIds.length <= 1) continue;
 
-        const linkedInv = exportInvoiceByGroupId.get(Number(plainGroup.id));
+        const linkedInv = exportInvoiceByGroupId.get(Number(plainGroup.id)) as any;
         const payload = {
           stuffingGroupId: Number(plainGroup.id),
           stuffingGroupReference: plainGroup.groupReference || null,
@@ -260,6 +262,7 @@ export class ShipmentService {
           stuffingGroupShipmentIds: groupShipmentIds,
           stuffingGroupExportInvoiceId: linkedInv?.exportInvoiceId ?? null,
           stuffingGroupExportInvoiceNumber: linkedInv?.invoiceNumber ?? null,
+          stuffingGroupExportInvoiceStatus: linkedInv?.status ?? null,
           stuffingGroupShipments: groupShipments,
         };
         for (const sId of groupShipmentIds) {
@@ -268,6 +271,181 @@ export class ShipmentService {
       }
     } catch (err) {
       console.warn('Could not batch fetch stuffing execution groups:', err);
+    }
+
+    return result;
+  }
+
+  private async batchFetchExportInvoicesByShipmentIds(
+    shipmentIds: number[],
+    stuffingIdToShipmentId: Map<number, number> = new Map(),
+  ): Promise<
+    Map<
+      number,
+      {
+        exportInvoiceId: number;
+        exportInvoiceNumber: string | null;
+        exportInvoiceStatus: string | null;
+      }
+    >
+  > {
+    const result = new Map<
+      number,
+      {
+        exportInvoiceId: number;
+        exportInvoiceNumber: string | null;
+        exportInvoiceStatus: string | null;
+      }
+    >();
+    if (
+      shipmentIds.length === 0 ||
+      typeof this.sequelize?.query !== 'function'
+    ) {
+      return result;
+    }
+
+    const stuffingIds = Array.from(stuffingIdToShipmentId.keys()).filter(
+      (id) => Number.isSafeInteger(id) && id > 0,
+    );
+
+    const recordMatch = (
+      sId: number,
+      invId: number,
+      invoiceNumber: string | null,
+      status: string | null,
+    ) => {
+      if (!Number.isSafeInteger(sId) || sId <= 0 || !invId || result.has(sId)) {
+        return;
+      }
+      result.set(sId, {
+        exportInvoiceId: invId,
+        exportInvoiceNumber: invoiceNumber || null,
+        exportInvoiceStatus: status || null,
+      });
+    };
+
+    try {
+      const [groupInvRows]: any = await this.sequelize.query(
+        `SELECT eisg.export_invoice_id,
+                eisg.shipment_ids,
+                ei.id AS invoice_id,
+                ei.invoice_number,
+                ei.status AS invoice_status
+         FROM export_invoice_stuffing_groups eisg
+         INNER JOIN export_invoices ei ON ei.id = eisg.export_invoice_id
+         WHERE jsonb_typeof(eisg.shipment_ids) = 'array'
+           AND EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements_text(eisg.shipment_ids) AS elem(val)
+             WHERE elem.val ~ '^[0-9]+$' AND elem.val::int IN (:shipmentIds)
+           )
+         ORDER BY eisg.id ASC`,
+        {
+          replacements: { shipmentIds },
+        },
+      );
+
+      for (const row of Array.isArray(groupInvRows) ? groupInvRows : []) {
+        const invId = Number(row?.invoice_id || row?.export_invoice_id);
+        if (!invId) continue;
+        const linkedIds: number[] = Array.isArray(row?.shipment_ids)
+          ? row.shipment_ids.map(Number)
+          : [];
+        for (const sId of linkedIds) {
+          if (shipmentIds.includes(sId)) {
+            recordMatch(
+              sId,
+              invId,
+              row?.invoice_number || null,
+              row?.invoice_status || null,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(
+        'Could not batch fetch grouped export invoices by shipmentIds:',
+        err,
+      );
+    }
+
+    try {
+      const [directInvRows]: any = await this.sequelize.query(
+        `SELECT id AS invoice_id,
+                invoice_number,
+                status AS invoice_status,
+                shipment_id,
+                metadata
+         FROM export_invoices
+         WHERE (
+             shipment_id IN (:shipmentIds)
+             ${
+               stuffingIds.length > 0
+                 ? `OR (
+                      jsonb_typeof(metadata->'stuffingIds') = 'array'
+                      AND EXISTS (
+                        SELECT 1
+                        FROM jsonb_array_elements_text(metadata->'stuffingIds') AS selem(val)
+                        WHERE selem.val ~ '^[0-9]+$' AND selem.val::int IN (:stuffingIds)
+                      )
+                    )`
+                 : ''
+             }
+           )
+         ORDER BY id ASC`,
+        {
+          replacements: {
+            shipmentIds,
+            ...(stuffingIds.length > 0 ? { stuffingIds } : {}),
+          },
+        },
+      );
+
+      for (const row of Array.isArray(directInvRows) ? directInvRows : []) {
+        const invId = Number(row?.invoice_id || row?.id);
+        if (!invId) continue;
+        const primarySid = Number(row?.shipment_id);
+        if (primarySid && shipmentIds.includes(primarySid)) {
+          recordMatch(
+            primarySid,
+            invId,
+            row?.invoice_number || null,
+            row?.invoice_status || null,
+          );
+        }
+        const metaShipmentIds = Array.isArray(row?.metadata?.shipmentIds)
+          ? row.metadata.shipmentIds.map(Number)
+          : [];
+        for (const mSid of metaShipmentIds) {
+          if (shipmentIds.includes(mSid)) {
+            recordMatch(
+              mSid,
+              invId,
+              row?.invoice_number || null,
+              row?.invoice_status || null,
+            );
+          }
+        }
+        const metaStuffingIds = Array.isArray(row?.metadata?.stuffingIds)
+          ? row.metadata.stuffingIds.map(Number)
+          : [];
+        for (const stId of metaStuffingIds) {
+          const mappedSid = stuffingIdToShipmentId.get(stId);
+          if (mappedSid) {
+            recordMatch(
+              mappedSid,
+              invId,
+              row?.invoice_number || null,
+              row?.invoice_status || null,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(
+        'Could not batch fetch direct export invoices by shipmentIds:',
+        err,
+      );
     }
 
     return result;
@@ -1087,8 +1265,21 @@ export class ShipmentService {
     const readinessMap = await this.readinessService.evaluateBatch(rows);
 
     const shipmentIds = rows.map((s) => s.id).filter(Boolean);
-    const stuffingGroupByShipment =
-      await this.batchFetchStuffingGroupsByShipmentIds(shipmentIds);
+    const stuffingIdToShipmentId = new Map<number, number>();
+    for (const s of rows) {
+      const sId = Number(s?.id);
+      const stId = Number((s as any)?.stuffingExecution?.id);
+      if (sId && stId) {
+        stuffingIdToShipmentId.set(stId, sId);
+      }
+    }
+    const [stuffingGroupByShipment, exportInvoiceByShipment] = await Promise.all([
+      this.batchFetchStuffingGroupsByShipmentIds(shipmentIds),
+      this.batchFetchExportInvoicesByShipmentIds(
+        shipmentIds,
+        stuffingIdToShipmentId,
+      ),
+    ]);
     const pcByShipment = new Map<number, Set<string>>();
     const pcBySc = new Map<number, Set<string>>();
     const pcByBusinessTransaction = new Map<number, Set<string>>();
@@ -1452,6 +1643,7 @@ export class ShipmentService {
       json.purchaseContractQuantity = pcData?.pc_quantity ?? null;
 
       const groupInfo = stuffingGroupByShipment.get(Number(json.id));
+      const directInv = exportInvoiceByShipment.get(Number(json.id));
       if (groupInfo) {
         json.stuffingGroupId = groupInfo.stuffingGroupId;
         json.stuffingGroupReference = groupInfo.stuffingGroupReference;
@@ -1472,6 +1664,18 @@ export class ShipmentService {
           }),
         );
       }
+      json.exportInvoiceId =
+        groupInfo?.stuffingGroupExportInvoiceId ??
+        directInv?.exportInvoiceId ??
+        null;
+      json.exportInvoiceNumber =
+        groupInfo?.stuffingGroupExportInvoiceNumber ??
+        directInv?.exportInvoiceNumber ??
+        null;
+      json.exportInvoiceStatus =
+        directInv?.exportInvoiceStatus ??
+        (groupInfo as any)?.stuffingGroupExportInvoiceStatus ??
+        null;
 
       return json;
     });
@@ -1960,10 +2164,12 @@ export class ShipmentService {
         ? `SH-${String(json.shipmentNo).padStart(6, '0')}`
         : '-');
 
-    const groupMap = await this.batchFetchStuffingGroupsByShipmentIds([
-      Number(json.id),
+    const [groupMap, exportInvMap] = await Promise.all([
+      this.batchFetchStuffingGroupsByShipmentIds([Number(json.id)]),
+      this.batchFetchExportInvoicesByShipmentIds([Number(json.id)]),
     ]);
     const groupInfo = groupMap.get(Number(json.id));
+    const directInv = exportInvMap.get(Number(json.id));
     if (groupInfo) {
       json.stuffingGroupId = groupInfo.stuffingGroupId;
       json.stuffingGroupReference = groupInfo.stuffingGroupReference;
@@ -1984,6 +2190,18 @@ export class ShipmentService {
         }),
       );
     }
+    json.exportInvoiceId =
+      groupInfo?.stuffingGroupExportInvoiceId ??
+      directInv?.exportInvoiceId ??
+      null;
+    json.exportInvoiceNumber =
+      groupInfo?.stuffingGroupExportInvoiceNumber ??
+      directInv?.exportInvoiceNumber ??
+      null;
+    json.exportInvoiceStatus =
+      directInv?.exportInvoiceStatus ??
+      (groupInfo as any)?.stuffingGroupExportInvoiceStatus ??
+      null;
 
     return json;
   }
@@ -2145,10 +2363,12 @@ export class ShipmentService {
       };
     }
 
-    const groupMap = await this.batchFetchStuffingGroupsByShipmentIds([
-      Number(json.id),
+    const [groupMap, exportInvMap] = await Promise.all([
+      this.batchFetchStuffingGroupsByShipmentIds([Number(json.id)]),
+      this.batchFetchExportInvoicesByShipmentIds([Number(json.id)]),
     ]);
     const groupInfo = groupMap.get(Number(json.id));
+    const directInv = exportInvMap.get(Number(json.id));
     if (groupInfo) {
       json.stuffingGroupId = groupInfo.stuffingGroupId;
       json.stuffingGroupReference = groupInfo.stuffingGroupReference;
@@ -2169,6 +2389,18 @@ export class ShipmentService {
         }),
       );
     }
+    json.exportInvoiceId =
+      groupInfo?.stuffingGroupExportInvoiceId ??
+      directInv?.exportInvoiceId ??
+      null;
+    json.exportInvoiceNumber =
+      groupInfo?.stuffingGroupExportInvoiceNumber ??
+      directInv?.exportInvoiceNumber ??
+      null;
+    json.exportInvoiceStatus =
+      directInv?.exportInvoiceStatus ??
+      (groupInfo as any)?.stuffingGroupExportInvoiceStatus ??
+      null;
 
     return json;
   }

@@ -59,6 +59,7 @@ import { BusinessTransaction } from '../system/models/business-transaction.model
 import {
   getAutoContractConfig,
   generateNextContractNumber,
+  generateNextExportCommercialCode,
   getFySuffix,
   parseSequenceFromContractNumber,
   buildContractPrefix,
@@ -377,11 +378,19 @@ export class SalesContractService implements OnModuleInit {
         }
       }
 
+      const resolvedExportCommercialCode =
+        await generateNextExportCommercialCode({
+          sequelize: this.sequelize,
+          companyId,
+          transaction: t,
+        });
+
       const contract = await this.model.create(
         {
           ...dto,
           destinationLocationName: resolvedDestinationLocationName,
           contractNumber: resolvedContractNumber,
+          exportCommercialCode: resolvedExportCommercialCode,
           totalQuantity: calculatedTotalQty,
           totalAmount: calculatedTotalAmt,
           contractDate: new Date(dto.contractDate),
@@ -1049,6 +1058,7 @@ export class SalesContractService implements OnModuleInit {
         totalAmount: calculatedTotalAmt,
         updatedBy: user?.userId,
       };
+      delete updateData.exportCommercialCode;
       if (dto.contractDate) {
         updateData.contractDate = new Date(dto.contractDate);
       }

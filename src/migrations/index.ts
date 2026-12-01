@@ -93,6 +93,7 @@ import * as phase101 from './phase-101-remove-cargo-availability-operations';
 import * as phase102 from './phase-102-restore-shipment-cargo-allocation-permissions';
 import * as phase103 from './phase-103-currency-accounts';
 import * as phase104 from './phase-104-stuffing-execution-groups';
+import * as phase105 from './phase-105-export-commercial-code';
 
 export interface MigrationPhase {
   phase: string;
@@ -201,4 +202,5 @@ export const ALL_PHASES: MigrationPhase[] = [
   phase102,
   phase103,
   phase104,
+  phase105,
 ];

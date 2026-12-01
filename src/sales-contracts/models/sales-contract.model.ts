@@ -76,6 +76,10 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
   @Column({ field: 'contract_number', type: DataType.STRING(50) })
   declare contractNumber: string;
 
+  @AllowNull(true)
+  @Column({ field: 'export_commercial_code', type: DataType.STRING(20) })
+  declare exportCommercialCode: string | null;
+
   @AllowNull(false)
   @Column({ field: 'financial_year', type: DataType.STRING(20) })
   declare financialYear: string;

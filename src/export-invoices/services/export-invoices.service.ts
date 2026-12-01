@@ -1,12 +1,6 @@
-import {
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  Optional,
-  Logger,
-} from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import { ExportInvoice } from '../models/export-invoice.model';
 import { ExportInvoiceSequence } from '../models/export-invoice-sequence.model';
 import { ExportInvoiceStuffingGroup } from '../models/export-invoice-stuffing-group.model';
@@ -69,6 +63,31 @@ export class ExportInvoicesService {
     @InjectModel(ExportInvoiceStuffingGroup)
     private readonly invoiceStuffingGroupModel?: typeof ExportInvoiceStuffingGroup,
   ) {}
+
+  /**
+   * Resolves the 5-digit suffix code used in Export Invoice Numbers (EXP-{SEQ}-{CODE}).
+   * Uses the Sales Contract's independent exportCommercialCode when present so non-numeric
+   * contract numbers (e.g. AA.12627) stay solely on Seller Order No.
+   */
+  private resolveExportCommercialCode(
+    contract?: {
+      exportCommercialCode?: string | null;
+      contractNumber?: string | null;
+    } | null,
+    fallbackContractNumber?: string | null,
+  ): string {
+    const commercialCode = String(contract?.exportCommercialCode || '').trim();
+    if (commercialCode) {
+      return commercialCode;
+    }
+    const contractNo = String(
+      contract?.contractNumber || fallbackContractNumber || '',
+    ).trim();
+    if (contractNo) {
+      return contractNo;
+    }
+    return 'SC000000';
+  }
 
   /**
    * Initializes Export Invoice data automatically mapped from ERP:
@@ -324,11 +343,12 @@ export class ExportInvoicesService {
     const availableBanks = await this.bankProvider.getAvailableBanks(currency);
     const defaultBank = availableBanks[0] || null;
 
-    // 7. Preview next invoice number
+    // 7. Preview next invoice number (shared numbering helper)
     const companyId = shipment.companyId || contract.companyId || (user?.companyId ?? null);
-    const nextNumberInfo = await this.invoiceNumberService.previewNextNumber(
+    const exportCommercialCode = this.resolveExportCommercialCode(contract);
+    const nextNumberInfo = await this.previewNextNumber(
       companyId,
-      contract.contractNumber,
+      exportCommercialCode,
     );
 
     // 8. Signature & stamp defaults
@@ -351,6 +371,7 @@ export class ExportInvoicesService {
       invoiceNumber: nextNumberInfo.invoiceNumber,
       sequenceNumber: nextNumberInfo.sequenceNumber,
       isManualFirstSequence: nextNumberInfo.isManualFirstSequence,
+      exportCommercialCode,
       invoiceDate: today,
       status: 'Draft',
       businessReference: businessRef,
@@ -407,8 +428,127 @@ export class ExportInvoicesService {
     };
   }
 
+  private hasValidInvoiceRecord(inv: any): boolean {
+    return Boolean(inv?.id);
+  }
+
+  private parseIdList(
+    rawInput: unknown,
+    label: string,
+    rejectDuplicates: boolean = false,
+  ): number[] {
+    const rawList = Array.isArray(rawInput)
+      ? rawInput
+      : typeof rawInput === 'string' && rawInput.trim() !== ''
+        ? rawInput.split(',').map((s) => s.trim())
+        : [];
+    const parsed = rawList
+      .filter((v) => v !== '' && v !== null && v !== undefined)
+      .map((v) => Number(v));
+
+    if (parsed.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+      throw new BadRequestException(`Invalid ${label} ID provided.`);
+    }
+
+    const unique = Array.from(new Set(parsed));
+    if (rejectDuplicates && unique.length !== parsed.length) {
+      throw new BadRequestException(
+        `Duplicate ${label} IDs are not allowed.`,
+      );
+    }
+    return unique;
+  }
+
+  private getShipmentBuyerKey(shipment: any): string {
+    const contract = shipment?.salesContract;
+    const buyerId = contract?.buyerId ?? contract?.buyer?.id ?? null;
+    if (buyerId && Number(buyerId) > 0) {
+      return `id:${Number(buyerId)}`;
+    }
+    const buyerName = String(contract?.buyer?.entityName || '')
+      .trim()
+      .toUpperCase();
+    return buyerName ? `name:${buyerName}` : '';
+  }
+
+  private getShipmentProductKeys(shipment: any): string[] {
+    const contract = shipment?.salesContract;
+    const keys = new Set<string>();
+    const items = Array.isArray(contract?.items) ? contract.items : [];
+    for (const item of items) {
+      const pId = item?.productId ?? item?.product?.id ?? null;
+      if (pId && Number(pId) > 0) {
+        keys.add(`id:${Number(pId)}`);
+      } else {
+        const pName = String(item?.product?.name || '')
+          .trim()
+          .toUpperCase();
+        if (pName) keys.add(`name:${pName}`);
+      }
+    }
+    return Array.from(keys);
+  }
+
+  private assertCombinedInvoiceEligibility(
+    orderedShipments: SalesContractShipment[],
+  ): void {
+    const contractIds = new Set(
+      orderedShipments.map((s) =>
+        Number(s.salesContractId || (s as any).salesContract?.id || 0),
+      ),
+    );
+    if (contractIds.has(0) || contractIds.size !== 1) {
+      throw new BadRequestException(
+        'Combined Export Invoice is allowed only for shipments belonging to the same Sales Contract.',
+      );
+    }
+
+    const buyerKeys = new Set(
+      orderedShipments.map((s) => this.getShipmentBuyerKey(s)),
+    );
+    if (buyerKeys.has('') || buyerKeys.size !== 1) {
+      throw new BadRequestException(
+        'Combined Export Invoice can only be generated for same Buyer and same Product.',
+      );
+    }
+
+    const allProductKeys = new Set<string>();
+    for (const s of orderedShipments) {
+      const pKeys = this.getShipmentProductKeys(s);
+      if (pKeys.length !== 1) {
+        throw new BadRequestException(
+          'Combined Export Invoice can only be generated for same Buyer and same Product.',
+        );
+      }
+      allProductKeys.add(pKeys[0]);
+    }
+    if (allProductKeys.size !== 1) {
+      throw new BadRequestException(
+        'Combined Export Invoice can only be generated for same Buyer and same Product.',
+      );
+    }
+  }
+
+  private isStuffingCompleted(stuffing: any): boolean {
+    if (!stuffing) return false;
+    const stStatus = String(stuffing.stuffingStatus || '')
+      .trim()
+      .toLowerCase();
+    const exStatus = String(stuffing.executionStatus || '')
+      .trim()
+      .toLowerCase();
+    if (stStatus === 'cancelled' || exStatus === 'cancelled') return false;
+    return (
+      ['completed', 'stuffed'].includes(stStatus) ||
+      ['executed', 'loading completed', 'completed', 'dispatched'].includes(
+        exStatus,
+      )
+    );
+  }
+
   private async findExistingInvoiceForStuffingGroup(
     stuffingGroupId?: number | null,
+    transaction?: Transaction,
   ): Promise<ExportInvoice | null> {
     if (
       !stuffingGroupId ||
@@ -422,16 +562,165 @@ export class ExportInvoicesService {
     const links = await this.invoiceStuffingGroupModel.findAll({
       where: { stuffingGroupId: Number(stuffingGroupId) },
       order: [['id', 'ASC']],
+      ...(transaction ? { transaction } : {}),
     });
     for (const link of links || []) {
       const invId = Number((link as any)?.exportInvoiceId);
       if (!invId) continue;
-      const existing = await this.invoiceModel.findByPk(invId);
-      if (existing) {
+      const existing = await this.invoiceModel.findByPk(
+        invId,
+        transaction ? { transaction } : undefined,
+      );
+      if (existing && this.hasValidInvoiceRecord(existing)) {
         return existing;
       }
     }
     return null;
+  }
+
+  private async findActiveInvoicesForTargets(params: {
+    shipmentIds?: number[];
+    stuffingIds?: number[];
+    stuffingGroupIds?: number[];
+    transaction?: Transaction;
+  }): Promise<ExportInvoice[]> {
+    const shipmentIds = Array.from(
+      new Set((params.shipmentIds || []).map(Number).filter((id) => id > 0)),
+    );
+    const stuffingIds = Array.from(
+      new Set((params.stuffingIds || []).map(Number).filter((id) => id > 0)),
+    );
+    const stuffingGroupIds = Array.from(
+      new Set(
+        (params.stuffingGroupIds || []).map(Number).filter((id) => id > 0),
+      ),
+    );
+    const txOpt = params.transaction ? { transaction: params.transaction } : {};
+    const foundById = new Map<number, ExportInvoice>();
+
+    const collectInvoice = (inv: any) => {
+      if (this.hasValidInvoiceRecord(inv) && !foundById.has(Number(inv.id))) {
+        foundById.set(Number(inv.id), inv);
+      }
+    };
+
+    for (const gId of stuffingGroupIds) {
+      const grpInv = await this.findExistingInvoiceForStuffingGroup(
+        gId,
+        params.transaction,
+      );
+      if (grpInv) collectInvoice(grpInv);
+    }
+
+    const seq = (this.invoiceModel as any)?.sequelize;
+    if (seq && typeof seq.query === 'function') {
+      if (shipmentIds.length > 0) {
+        const [groupRows]: any = await seq.query(
+          `SELECT ei.*
+           FROM export_invoice_stuffing_groups eisg
+           INNER JOIN export_invoices ei ON ei.id = eisg.export_invoice_id
+           WHERE jsonb_typeof(eisg.shipment_ids) = 'array'
+             AND EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements_text(eisg.shipment_ids) AS elem(val)
+               WHERE elem.val ~ '^[0-9]+$' AND elem.val::int IN (:shipmentIds)
+             )
+           ORDER BY ei.id ASC`,
+          { replacements: { shipmentIds }, ...txOpt },
+        );
+        for (const r of Array.isArray(groupRows) ? groupRows : []) {
+          collectInvoice({
+            ...r,
+            invoiceNumber: r.invoice_number ?? r.invoiceNumber,
+            shipmentId: r.shipment_id ?? r.shipmentId,
+          });
+        }
+
+        const [directRows]: any = await seq.query(
+          `SELECT *
+           FROM export_invoices
+           WHERE shipment_id IN (:shipmentIds)
+           ORDER BY id ASC`,
+          { replacements: { shipmentIds }, ...txOpt },
+        );
+        for (const r of Array.isArray(directRows) ? directRows : []) {
+          collectInvoice({
+            ...r,
+            invoiceNumber: r.invoice_number ?? r.invoiceNumber,
+            shipmentId: r.shipment_id ?? r.shipmentId,
+          });
+        }
+      }
+
+      if (stuffingIds.length > 0) {
+        const [stInvRows]: any = await seq.query(
+          `SELECT *
+           FROM export_invoices
+           WHERE jsonb_typeof(metadata->'stuffingIds') = 'array'
+             AND EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements_text(metadata->'stuffingIds') AS elem(val)
+               WHERE elem.val ~ '^[0-9]+$' AND elem.val::int IN (:stuffingIds)
+             )
+           ORDER BY id ASC`,
+          { replacements: { stuffingIds }, ...txOpt },
+        );
+        for (const r of Array.isArray(stInvRows) ? stInvRows : []) {
+          collectInvoice({
+            ...r,
+            invoiceNumber: r.invoice_number ?? r.invoiceNumber,
+            shipmentId: r.shipment_id ?? r.shipmentId,
+          });
+        }
+      }
+
+      return Array.from(foundById.values());
+    }
+
+    // Fallback for unit tests with mocked Sequelize models (no seq.query)
+    if (
+      shipmentIds.length > 0 &&
+      typeof this.invoiceModel?.findAll === 'function'
+    ) {
+      const directInvs = await this.invoiceModel.findAll({
+        where: { shipmentId: { [Op.in]: shipmentIds } },
+        ...txOpt,
+      });
+      for (const inv of directInvs || []) {
+        collectInvoice(inv);
+      }
+    }
+
+    if (
+      (shipmentIds.length > 0 || stuffingIds.length > 0) &&
+      this.invoiceStuffingGroupModel &&
+      typeof this.invoiceStuffingGroupModel.findAll === 'function'
+    ) {
+      const allGroupLinks = await this.invoiceStuffingGroupModel.findAll(txOpt);
+      for (const link of allGroupLinks || []) {
+        const linkShipments: number[] = Array.isArray((link as any).shipmentIds)
+          ? (link as any).shipmentIds.map(Number)
+          : [];
+        const overlapsShipment = linkShipments.some((sId) =>
+          shipmentIds.includes(sId),
+        );
+        const matchesGroup = stuffingGroupIds.includes(
+          Number((link as any).stuffingGroupId),
+        );
+        if (!overlapsShipment && !matchesGroup) continue;
+        const inv =
+          (link as any).exportInvoice ||
+          (typeof this.invoiceModel?.findByPk === 'function'
+            ? await this.invoiceModel.findByPk(
+                Number((link as any).exportInvoiceId),
+                txOpt,
+              )
+            : null);
+        if (inv) collectInvoice(inv);
+      }
+    }
+
+    return Array.from(foundById.values());
   }
 
   /**
@@ -679,6 +968,15 @@ export class ExportInvoicesService {
           stuffingGroupReference: matchedGroup.groupReference || null,
         };
       }
+    } else {
+      const activeInvoices = await this.findActiveInvoicesForTargets({
+        shipmentIds,
+      });
+      if (activeInvoices.length > 0) {
+        throw new BadRequestException(
+          `Export Invoice (${activeInvoices[0].invoiceNumber}) has already been generated for one or more selected shipments.`,
+        );
+      }
     }
 
     const stuffingByShipmentId = new Map<number, ShipmentStuffing>();
@@ -706,6 +1004,328 @@ export class ExportInvoicesService {
     );
   }
 
+  private shipmentIncludeTree() {
+    return [
+      {
+        model: SalesContract,
+        as: 'salesContract',
+        include: [
+          { model: Partner, as: 'buyer' },
+          { model: Partner, as: 'seller' },
+          { model: Company, as: 'company' },
+          { model: PaymentTerm, as: 'paymentTerm' },
+          { model: ShipmentType, as: 'shipmentType' },
+          {
+            model: SalesContractItem,
+            as: 'items',
+            include: [
+              { model: Product, as: 'product' },
+              { model: BagType, as: 'bagType' },
+              { model: PackingType, as: 'packingType' },
+              {
+                model: BagSpecification,
+                as: 'bagSpecification',
+                include: [
+                  { model: BagType, as: 'bagType' },
+                  { model: PackingType, as: 'packingType' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { model: ShipmentStuffing, as: 'stuffingExecution' },
+      { model: BusinessTransaction, as: 'businessTransaction' },
+      { model: Company, as: 'company' },
+    ];
+  }
+
+  /**
+   * Initializes a combined Export Invoice from multiple ShipmentStuffing IDs
+   * (`stuffingIds=12,14,17`). Single stuffingId delegates cleanly to initFromShipment.
+   */
+  async initFromMultiStuffings(
+    rawStuffingIds: string | number[],
+    user?: any,
+  ) {
+    const stuffingIds = this.parseIdList(rawStuffingIds, 'stuffing', false);
+    if (stuffingIds.length === 0) {
+      throw new BadRequestException(
+        'At least one valid stuffingId is required to initialize invoice.',
+      );
+    }
+
+    if (
+      !this.stuffingModel ||
+      typeof this.stuffingModel.findAll !== 'function'
+    ) {
+      throw new BadRequestException(
+        'Stuffing execution repository is not available.',
+      );
+    }
+
+    const fetchedStuffings = await this.stuffingModel.findAll({
+      where: { id: { [Op.in]: stuffingIds } },
+    });
+    const stuffingById = new Map<number, ShipmentStuffing>(
+      (fetchedStuffings || []).map((st: any) => [Number(st.id), st]),
+    );
+    const orderedStuffings = stuffingIds
+      .map((id) => stuffingById.get(id))
+      .filter((st): st is ShipmentStuffing => Boolean(st));
+
+    if (orderedStuffings.length !== stuffingIds.length) {
+      const missingId = stuffingIds.find((id) => !stuffingById.has(id));
+      throw new NotFoundException(`Stuffing execution #${missingId} not found`);
+    }
+
+    for (const st of orderedStuffings) {
+      if (!this.isStuffingCompleted(st)) {
+        throw new BadRequestException(
+          `Stuffing execution #${st.id} must be completed before generating an Export Invoice.`,
+        );
+      }
+    }
+
+    const shipmentIds = Array.from(
+      new Set(
+        orderedStuffings
+          .map((st) => Number(st.shipmentId))
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    );
+    if (shipmentIds.length === 0) {
+      throw new BadRequestException(
+        'Selected stuffing execution records are not linked to valid shipments.',
+      );
+    }
+
+    if (stuffingIds.length === 1 && shipmentIds.length === 1) {
+      return this.initFromShipment(shipmentIds[0], user);
+    }
+
+    const shipments = await this.shipmentModel.findAll({
+      where: { id: { [Op.in]: shipmentIds } },
+      include: this.shipmentIncludeTree(),
+    });
+    const shipmentById = new Map<number, SalesContractShipment>(
+      (shipments || []).map((s) => [Number(s.id), s]),
+    );
+    const orderedShipments = shipmentIds
+      .map((id) => shipmentById.get(id))
+      .filter((s): s is SalesContractShipment => Boolean(s));
+
+    if (orderedShipments.length !== shipmentIds.length) {
+      const missingId = shipmentIds.find((id) => !shipmentById.has(id));
+      throw new NotFoundException(`Shipment #${missingId} not found`);
+    }
+
+    for (const s of orderedShipments) {
+      if (String(s.status || '').trim().toLowerCase() === 'cancelled') {
+        throw new BadRequestException(
+          `Cancelled shipment (${s.shipmentReference || `#${s.id}`}) cannot be included in Export Invoice.`,
+        );
+      }
+    }
+
+    let matchedGroup: StuffingExecutionGroup | null = null;
+    if (
+      this.stuffingGroupItemModel &&
+      this.stuffingGroupModel &&
+      typeof this.stuffingGroupItemModel.findAll === 'function'
+    ) {
+      try {
+        const groupItems = await this.stuffingGroupItemModel.findAll({
+          where: { shipmentId: { [Op.in]: shipmentIds } },
+        });
+        const gIds = Array.from(
+          new Set(
+            (groupItems || [])
+              .map((gi: any) => Number(gi.stuffingGroupId))
+              .filter((id) => Number.isSafeInteger(id) && id > 0),
+          ),
+        );
+        if (gIds.length === 1 && groupItems.length === shipmentIds.length) {
+          matchedGroup = await this.stuffingGroupModel.findByPk(gIds[0]);
+        }
+      } catch (e) {
+        this.logger.warn(
+          `Could not resolve StuffingExecutionGroup for stuffingIds: ${e.message}`,
+        );
+      }
+    }
+
+    const activeInvoices = await this.findActiveInvoicesForTargets({
+      shipmentIds,
+      stuffingIds,
+      stuffingGroupIds: matchedGroup?.id ? [Number(matchedGroup.id)] : [],
+    });
+    if (activeInvoices.length === 1 && matchedGroup?.id) {
+      return {
+        existingInvoiceId: activeInvoices[0].id,
+        existingInvoiceNumber: activeInvoices[0].invoiceNumber,
+        isMultiShipment: true,
+        stuffingIds,
+        stuffingGroupId: matchedGroup.id,
+        stuffingGroupReference: matchedGroup.groupReference || null,
+      };
+    }
+    if (activeInvoices.length > 0) {
+      throw new BadRequestException(
+        `Export Invoice (${activeInvoices[0].invoiceNumber}) has already been generated for one or more selected stuffing executions.`,
+      );
+    }
+
+    const stuffingByShipmentId = new Map<number, ShipmentStuffing>();
+    for (const st of orderedStuffings) {
+      stuffingByShipmentId.set(Number(st.shipmentId), st);
+    }
+
+    const payload = await this.buildCombinedInitPayload(
+      orderedShipments,
+      stuffingByShipmentId,
+      user,
+      matchedGroup,
+    );
+    return {
+      ...payload,
+      stuffingIds,
+      ...(matchedGroup?.id ? { executionGroupIds: [Number(matchedGroup.id)] } : {}),
+      metadata: {
+        ...(payload.metadata || {}),
+        stuffingIds,
+        ...(matchedGroup?.id
+          ? { executionGroupIds: [Number(matchedGroup.id)] }
+          : {}),
+      },
+    };
+  }
+
+  /**
+   * Initializes a combined Export Invoice from one or more StuffingExecutionGroup IDs
+   * (`executionGroupIds=1,2`).
+   */
+  async initFromExecutionGroups(
+    rawGroupIds: string | number[],
+    user?: any,
+  ) {
+    const groupIds = this.parseIdList(rawGroupIds, 'executionGroup', false);
+    if (groupIds.length === 0) {
+      throw new BadRequestException(
+        'At least one valid executionGroupId is required to initialize invoice.',
+      );
+    }
+
+    if (groupIds.length === 1) {
+      return this.initFromStuffingGroup(groupIds[0], user);
+    }
+
+    if (
+      !this.stuffingGroupModel ||
+      typeof this.stuffingGroupModel.findAll !== 'function'
+    ) {
+      throw new BadRequestException(
+        'Stuffing execution grouping is not available.',
+      );
+    }
+
+    const groups = await this.stuffingGroupModel.findAll({
+      where: { id: { [Op.in]: groupIds } },
+      include: [
+        {
+          model: StuffingExecutionGroupItem,
+          as: 'items',
+          required: false,
+          include: [
+            {
+              model: SalesContractShipment,
+              as: 'shipment',
+              required: false,
+              include: this.shipmentIncludeTree(),
+            },
+            {
+              model: ShipmentStuffing,
+              as: 'shipmentStuffing',
+              required: false,
+            },
+          ],
+        },
+      ],
+    });
+    const groupById = new Map<number, StuffingExecutionGroup>(
+      (groups || []).map((g: any) => [Number(g.id), g]),
+    );
+    const orderedGroups = groupIds
+      .map((id) => groupById.get(id))
+      .filter((g): g is StuffingExecutionGroup => Boolean(g));
+    if (orderedGroups.length !== groupIds.length) {
+      const missingId = groupIds.find((id) => !groupById.has(id));
+      throw new NotFoundException(
+        `Stuffing Execution Group #${missingId} not found`,
+      );
+    }
+
+    const orderedShipments: SalesContractShipment[] = [];
+    const seenShipmentIds = new Set<number>();
+    const stuffingByShipmentId = new Map<number, ShipmentStuffing>();
+    const stuffingIds: number[] = [];
+
+    for (const group of orderedGroups) {
+      const items = (group.items || [])
+        .slice()
+        .sort(
+          (a: any, b: any) =>
+            Number(a.sequenceOrder || 0) - Number(b.sequenceOrder || 0),
+        );
+      for (const it of items as any[]) {
+        const sh = it.shipment;
+        const st = it.shipmentStuffing || sh?.stuffingExecution || null;
+        if (!sh || !sh.id || seenShipmentIds.has(Number(sh.id))) continue;
+        seenShipmentIds.add(Number(sh.id));
+        orderedShipments.push(sh);
+        if (st) {
+          stuffingByShipmentId.set(Number(sh.id), st);
+          if (st.id) stuffingIds.push(Number(st.id));
+        }
+      }
+    }
+
+    if (orderedShipments.length === 0) {
+      throw new BadRequestException(
+        'Selected execution groups contain no linked shipments.',
+      );
+    }
+
+    const shipmentIds = orderedShipments.map((s) => Number(s.id));
+    const activeInvoices = await this.findActiveInvoicesForTargets({
+      shipmentIds,
+      stuffingIds,
+      stuffingGroupIds: groupIds,
+    });
+    if (activeInvoices.length > 0) {
+      throw new BadRequestException(
+        `Export Invoice (${activeInvoices[0].invoiceNumber}) has already been generated for one or more selected stuffing execution groups.`,
+      );
+    }
+
+    const payload = await this.buildCombinedInitPayload(
+      orderedShipments,
+      stuffingByShipmentId,
+      user,
+      null,
+    );
+    return {
+      ...payload,
+      stuffingIds,
+      executionGroupIds: groupIds,
+      metadata: {
+        ...(payload.metadata || {}),
+        stuffingIds,
+        executionGroupIds: groupIds,
+      },
+    };
+  }
+
   private async buildCombinedInitPayload(
     orderedShipments: SalesContractShipment[],
     stuffingByShipmentId: Map<number, ShipmentStuffing>,
@@ -713,14 +1333,7 @@ export class ExportInvoicesService {
     stuffingGroup?: StuffingExecutionGroup | null,
   ) {
     const primaryShipment = orderedShipments[0];
-    const contractIds = new Set(
-      orderedShipments.map((s) => Number(s.salesContractId || 0)),
-    );
-    if (contractIds.has(0) || contractIds.size !== 1) {
-      throw new BadRequestException(
-        'Combined Export Invoice is allowed only for shipments belonging to the same Sales Contract.',
-      );
-    }
+    this.assertCombinedInvoiceEligibility(orderedShipments);
 
     const contract = primaryShipment.salesContract;
     if (!contract) {
@@ -1214,9 +1827,10 @@ export class ExportInvoicesService {
       primaryShipment.companyId ||
       contract.companyId ||
       (user?.companyId ?? null);
-    const nextNumberInfo = await this.invoiceNumberService.previewNextNumber(
+    const exportCommercialCode = this.resolveExportCommercialCode(contract);
+    const nextNumberInfo = await this.previewNextNumber(
       companyId,
-      contract.contractNumber,
+      exportCommercialCode,
     );
     const signatures =
       await this.signatureProvider.getSignaturesForCompany(companyId);
@@ -1254,6 +1868,7 @@ export class ExportInvoicesService {
       invoiceNumber: nextNumberInfo.invoiceNumber,
       sequenceNumber: nextNumberInfo.sequenceNumber,
       isManualFirstSequence: nextNumberInfo.isManualFirstSequence,
+      exportCommercialCode,
       invoiceDate: today,
       status: 'Draft',
       businessReference: businessRef,
@@ -1362,178 +1977,598 @@ export class ExportInvoicesService {
       };
     }
 
-    // Contract number resolution for invoice number formatting
+    // Contract number & independent commercial code resolution for invoice numbering
     let contractNumber = dto.sellerOrderNo;
-    if (!contractNumber && dto.salesContractId) {
+    let contractExportCommercialCode: string | null = null;
+    if (
+      dto.salesContractId &&
+      typeof this.contractModel?.findByPk === 'function'
+    ) {
       const sc = await this.contractModel.findByPk(dto.salesContractId);
-      if (sc) contractNumber = sc.contractNumber;
-    }
-
-    // Allocate invoice number & sequence
-    let invoiceNumber = dto.invoiceNumber;
-    let sequenceNumber = dto.sequenceNumber || 0;
-
-    if (!invoiceNumber) {
-      const consumed = await this.invoiceNumberService.consumeNextNumber(
-        companyId,
-        contractNumber || 'SC000000',
-        dto.sequenceNumber,
-      );
-      invoiceNumber = consumed.invoiceNumber;
-      sequenceNumber = consumed.sequenceNumber;
-    } else {
-      // If user supplied an explicit invoice number, update sequence if greater
-      if (dto.sequenceNumber) {
-        await this.invoiceNumberService.consumeNextNumber(
-          companyId,
-          contractNumber || 'SC000000',
-          dto.sequenceNumber,
-        );
+      if (sc) {
+        if (!contractNumber) contractNumber = sc.contractNumber;
+        if (sc.exportCommercialCode) {
+          contractExportCommercialCode = sc.exportCommercialCode;
+        }
       }
     }
 
-    let resolvedGroupShipmentIds: number[] = Array.isArray(dto.shipmentIds)
-      ? Array.from(
-          new Set(
-            dto.shipmentIds
-              .map((v) => Number(v))
-              .filter((id) => Number.isSafeInteger(id) && id > 0),
-          ),
-        )
-      : [];
-
-    if (
-      dto.stuffingGroupId &&
-      resolvedGroupShipmentIds.length === 0 &&
-      this.stuffingGroupItemModel &&
-      typeof this.stuffingGroupItemModel.findAll === 'function'
-    ) {
-      const grpItems = await this.stuffingGroupItemModel.findAll({
-        where: { stuffingGroupId: dto.stuffingGroupId },
-        order: [['sequenceOrder', 'ASC']],
-      });
-      resolvedGroupShipmentIds = (grpItems || [])
-        .map((it: any) => Number(it.shipmentId))
-        .filter((id) => Number.isSafeInteger(id) && id > 0);
-    }
-
-    const effectivePrimaryShipmentId =
-      dto.shipmentId || resolvedGroupShipmentIds[0] || null;
-    const isGroupedInvoice = Boolean(
-      dto.stuffingGroupId || resolvedGroupShipmentIds.length > 1,
+    const requestedStuffingIds = this.parseIdList(
+      dto.stuffingIds,
+      'stuffing',
+      true,
+    );
+    const requestedExecutionGroupIds = this.parseIdList(
+      dto.executionGroupIds,
+      'executionGroup',
+      true,
+    );
+    const requestedShipmentIds = this.parseIdList(
+      dto.shipmentIds,
+      'shipment',
+      true,
     );
 
-    if (dto.stuffingGroupId) {
-      const existingGroupInvoice =
-        await this.findExistingInvoiceForStuffingGroup(dto.stuffingGroupId);
-      if (existingGroupInvoice) {
-        throw new BadRequestException(
-          `A combined Export Invoice (${existingGroupInvoice.invoiceNumber}) already exists for Stuffing Execution Group #${dto.stuffingGroupId}.`,
+    const seqInstance = (this.invoiceModel as any)?.sequelize;
+    const runInTx = async <T>(
+      fn: (transaction?: Transaction) => Promise<T>,
+    ): Promise<T> => {
+      if (seqInstance && typeof seqInstance.transaction === 'function') {
+        return seqInstance.transaction(fn);
+      }
+      return fn(undefined);
+    };
+
+    return runInTx(async (transaction) => {
+      const txFindOpts = transaction ? { transaction } : {};
+      const txLockOpts = transaction
+        ? { transaction, lock: transaction.LOCK.UPDATE }
+        : {};
+
+      let resolvedStuffingIds: number[] = [...requestedStuffingIds];
+      let resolvedGroupShipmentIds: number[] = [...requestedShipmentIds];
+      let orderedStuffingsFromReq: ShipmentStuffing[] = [];
+
+      if (requestedStuffingIds.length > 0) {
+        if (
+          !this.stuffingModel ||
+          typeof this.stuffingModel.findAll !== 'function'
+        ) {
+          throw new BadRequestException(
+            'Stuffing execution repository is not available.',
+          );
+        }
+        const stuffingRows = await this.stuffingModel.findAll({
+          where: { id: { [Op.in]: requestedStuffingIds } },
+          order: [['id', 'ASC']],
+          ...txFindOpts,
+        });
+        const stuffingMap = new Map<number, ShipmentStuffing>(
+          (stuffingRows || []).map((st: any) => [Number(st.id), st]),
+        );
+        orderedStuffingsFromReq = requestedStuffingIds
+          .map((id) => stuffingMap.get(id))
+          .filter((st): st is ShipmentStuffing => Boolean(st));
+        if (orderedStuffingsFromReq.length !== requestedStuffingIds.length) {
+          const missingId = requestedStuffingIds.find(
+            (id) => !stuffingMap.has(id),
+          );
+          throw new NotFoundException(
+            `Stuffing execution #${missingId} not found`,
+          );
+        }
+        const shipmentIdsFromStuffings = orderedStuffingsFromReq
+          .map((st) => Number(st.shipmentId))
+          .filter((id) => Number.isSafeInteger(id) && id > 0);
+        if (
+          shipmentIdsFromStuffings.length !== orderedStuffingsFromReq.length
+        ) {
+          throw new BadRequestException(
+            'One or more stuffing execution records have missing shipment references.',
+          );
+        }
+        const distinctStuffingShipmentIds = Array.from(
+          new Set(shipmentIdsFromStuffings),
+        );
+        if (
+          resolvedGroupShipmentIds.length > 0 &&
+          (resolvedGroupShipmentIds.length !==
+            distinctStuffingShipmentIds.length ||
+            !resolvedGroupShipmentIds.every((id) =>
+              distinctStuffingShipmentIds.includes(id),
+            ))
+        ) {
+          throw new BadRequestException(
+            'Selected stuffingIds do not match shipmentIds.',
+          );
+        }
+        resolvedGroupShipmentIds = distinctStuffingShipmentIds;
+      }
+
+      if (
+        requestedExecutionGroupIds.length > 0 &&
+        resolvedGroupShipmentIds.length === 0 &&
+        this.stuffingGroupItemModel &&
+        typeof this.stuffingGroupItemModel.findAll === 'function'
+      ) {
+        const grpItems = await this.stuffingGroupItemModel.findAll({
+          where: { stuffingGroupId: { [Op.in]: requestedExecutionGroupIds } },
+          order: [['sequenceOrder', 'ASC']],
+          ...txFindOpts,
+        });
+        resolvedGroupShipmentIds = Array.from(
+          new Set(
+            (grpItems || [])
+              .map((it: any) => Number(it.shipmentId))
+              .filter((id) => Number.isSafeInteger(id) && id > 0),
+          ),
+        );
+        if (resolvedStuffingIds.length === 0) {
+          resolvedStuffingIds = Array.from(
+            new Set(
+              (grpItems || [])
+                .map((it: any) => Number(it.shipmentStuffingId))
+                .filter((id) => Number.isSafeInteger(id) && id > 0),
+            ),
+          );
+        }
+      }
+
+      if (
+        dto.stuffingGroupId &&
+        resolvedGroupShipmentIds.length === 0 &&
+        this.stuffingGroupItemModel &&
+        typeof this.stuffingGroupItemModel.findAll === 'function'
+      ) {
+        const grpItems = await this.stuffingGroupItemModel.findAll({
+          where: { stuffingGroupId: dto.stuffingGroupId },
+          order: [['sequenceOrder', 'ASC']],
+          ...txFindOpts,
+        });
+        resolvedGroupShipmentIds = (grpItems || [])
+          .map((it: any) => Number(it.shipmentId))
+          .filter((id) => Number.isSafeInteger(id) && id > 0);
+      }
+
+      const effectivePrimaryShipmentId =
+        dto.shipmentId || resolvedGroupShipmentIds[0] || null;
+      const isGroupedInvoice = Boolean(
+        dto.stuffingGroupId ||
+          resolvedGroupShipmentIds.length > 1 ||
+          resolvedStuffingIds.length > 1 ||
+          requestedExecutionGroupIds.length > 1,
+      );
+
+      // Acquire parent row-level FOR UPDATE locks BEFORE checking active invoices
+      // so concurrent requests for the same stuffing/shipment serialize cleanly.
+      const targetShipmentIdsForLock = Array.from(
+        new Set(
+          [
+            ...resolvedGroupShipmentIds,
+            ...(dto.shipmentId ? [Number(dto.shipmentId)] : []),
+          ].filter((id) => Number.isSafeInteger(id) && id > 0),
+        ),
+      ).sort((a, b) => a - b);
+
+      if (
+        transaction &&
+        targetShipmentIdsForLock.length > 0 &&
+        typeof this.shipmentModel?.findAll === 'function'
+      ) {
+        await this.shipmentModel.findAll({
+          where: { id: { [Op.in]: targetShipmentIdsForLock } },
+          order: [['id', 'ASC']],
+          ...txLockOpts,
+        });
+      }
+
+      if (requestedStuffingIds.length > 0) {
+        const sortedStIds = [...requestedStuffingIds].sort((a, b) => a - b);
+        const lockedStuffings = await this.stuffingModel.findAll({
+          where: { id: { [Op.in]: sortedStIds } },
+          order: [['id', 'ASC']],
+          ...txLockOpts,
+        });
+        const lockedStMap = new Map<number, ShipmentStuffing>(
+          (lockedStuffings || []).map((st: any) => [Number(st.id), st]),
+        );
+        orderedStuffingsFromReq = requestedStuffingIds
+          .map((id) => lockedStMap.get(id))
+          .filter((st): st is ShipmentStuffing => Boolean(st));
+        for (const st of orderedStuffingsFromReq) {
+          if (!this.isStuffingCompleted(st)) {
+            throw new BadRequestException(
+              `Stuffing execution #${st.id} must be completed before generating an Export Invoice.`,
+            );
+          }
+        }
+      } else if (
+        transaction &&
+        targetShipmentIdsForLock.length > 0 &&
+        this.stuffingModel &&
+        typeof this.stuffingModel.findAll === 'function'
+      ) {
+        const lockedStuffingsBySh = await this.stuffingModel.findAll({
+          where: { shipmentId: { [Op.in]: targetShipmentIdsForLock } },
+          order: [['id', 'ASC']],
+          ...txLockOpts,
+        });
+        if (resolvedStuffingIds.length === 0) {
+          resolvedStuffingIds = Array.from(
+            new Set(
+              (lockedStuffingsBySh || [])
+                .map((st: any) => Number(st.id))
+                .filter((id) => Number.isSafeInteger(id) && id > 0),
+            ),
+          );
+        }
+      }
+
+      const stuffingGroupIdsToCheck = Array.from(
+        new Set(
+          [
+            ...(dto.stuffingGroupId ? [Number(dto.stuffingGroupId)] : []),
+            ...requestedExecutionGroupIds,
+          ].filter((id) => Number.isSafeInteger(id) && id > 0),
+        ),
+      );
+
+      if (dto.stuffingGroupId) {
+        const existingGroupInvoice =
+          await this.findExistingInvoiceForStuffingGroup(
+            dto.stuffingGroupId,
+            transaction,
+          );
+        if (existingGroupInvoice) {
+          throw new BadRequestException(
+            `A combined Export Invoice (${existingGroupInvoice.invoiceNumber}) already exists for Stuffing Execution Group #${dto.stuffingGroupId}.`,
+          );
+        }
+      }
+
+      if (
+        targetShipmentIdsForLock.length > 0 ||
+        resolvedStuffingIds.length > 0 ||
+        stuffingGroupIdsToCheck.length > 0
+      ) {
+        const activeInvoices = await this.findActiveInvoicesForTargets({
+          shipmentIds: targetShipmentIdsForLock,
+          stuffingIds: resolvedStuffingIds,
+          stuffingGroupIds: stuffingGroupIdsToCheck,
+          transaction,
+        });
+        if (activeInvoices.length > 0) {
+          throw new BadRequestException(
+            `This stuffing execution has already been linked to Export Invoice ${activeInvoices[0].invoiceNumber}.`,
+          );
+        }
+      }
+
+      let mappedShipmentReferences: string[] = Array.isArray(
+        dto.metadata?.shipmentReferences,
+      )
+        ? dto.metadata.shipmentReferences
+        : [];
+      let businessRef = dto.metadata?.businessReference;
+
+      let resolvedSalesContractId = dto.salesContractId || null;
+      let resolvedContractNumber = contractNumber;
+
+      if (isGroupedInvoice) {
+        const shipmentIdsForValidation = Array.from(
+          new Set(resolvedGroupShipmentIds),
+        ).sort((a, b) => a - b);
+        if (
+          shipmentIdsForValidation.length > 0 &&
+          typeof this.shipmentModel?.findAll === 'function'
+        ) {
+          const loadedShipments = await this.shipmentModel.findAll({
+            where: { id: { [Op.in]: shipmentIdsForValidation } },
+            include: this.shipmentIncludeTree(),
+            ...txFindOpts,
+          });
+          if (Array.isArray(loadedShipments)) {
+            if (loadedShipments.length !== shipmentIdsForValidation.length) {
+              const foundIds = new Set(
+                loadedShipments.map((s: any) => Number(s.id)),
+              );
+              const missingSid = shipmentIdsForValidation.find(
+                (id) => !foundIds.has(id),
+              );
+              throw new NotFoundException(`Shipment #${missingSid} not found`);
+            }
+            if (loadedShipments.length > 0) {
+              for (const s of loadedShipments) {
+                if (
+                  String((s as any).status || '')
+                    .trim()
+                    .toLowerCase() === 'cancelled'
+                ) {
+                  throw new BadRequestException(
+                    `Cancelled shipment (${(s as any).shipmentReference || `#${s.id}`}) cannot be included in Export Invoice.`,
+                  );
+                }
+              }
+              this.assertCombinedInvoiceEligibility(loadedShipments);
+              const firstContractId = Number(
+                loadedShipments[0].salesContractId ||
+                  (loadedShipments[0] as any).salesContract?.id ||
+                  0,
+              );
+              if (
+                dto.salesContractId &&
+                firstContractId &&
+                Number(dto.salesContractId) !== firstContractId
+              ) {
+                throw new BadRequestException(
+                  'Combined Export Invoice is allowed only for shipments belonging to the same Sales Contract.',
+                );
+              }
+              if (!resolvedSalesContractId && firstContractId > 0) {
+                resolvedSalesContractId = firstContractId;
+              }
+              const loadedContract = (loadedShipments[0] as any).salesContract;
+              if (!resolvedContractNumber && loadedContract?.contractNumber) {
+                resolvedContractNumber = loadedContract.contractNumber;
+              }
+              if (
+                !contractExportCommercialCode &&
+                loadedContract?.exportCommercialCode
+              ) {
+                contractExportCommercialCode =
+                  loadedContract.exportCommercialCode;
+              }
+              if (resolvedStuffingIds.length === 0) {
+                resolvedStuffingIds = Array.from(
+                  new Set(
+                    loadedShipments
+                      .map((s: any) => Number(s.stuffingExecution?.id))
+                      .filter((id) => Number.isSafeInteger(id) && id > 0),
+                  ),
+                );
+              }
+              const loadedById = new Map(
+                loadedShipments.map((s: any) => [Number(s.id), s]),
+              );
+              const orderedForRefs = (
+                resolvedGroupShipmentIds.length > 0
+                  ? resolvedGroupShipmentIds
+                  : shipmentIdsForValidation
+              )
+                .map((id) => loadedById.get(id))
+                .filter(Boolean);
+              if (mappedShipmentReferences.length === 0) {
+                mappedShipmentReferences = orderedForRefs.map(
+                  (s: any) => s.shipmentReference || `SHP-${s.id}`,
+                );
+              }
+              if (!businessRef) {
+                const refs = Array.from(
+                  new Set(
+                    orderedForRefs
+                      .map(
+                        (s: any) =>
+                          s.businessTransaction?.businessReference ||
+                          s.salesContract?.businessTransaction?.businessReference,
+                      )
+                      .filter(Boolean),
+                  ),
+                );
+                if (refs.length > 0) {
+                  businessRef = refs.join(', ');
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (
+        (!businessRef ||
+          !contractExportCommercialCode ||
+          !resolvedSalesContractId ||
+          !resolvedContractNumber) &&
+        effectivePrimaryShipmentId
+      ) {
+        try {
+          const sh = await this.shipmentModel.findByPk(
+            effectivePrimaryShipmentId,
+            {
+              include: [
+                { model: BusinessTransaction, as: 'businessTransaction' },
+                { model: SalesContract, as: 'salesContract', required: false },
+              ],
+              ...txFindOpts,
+            },
+          );
+          if (!businessRef) {
+            businessRef =
+              sh?.businessTransaction?.businessReference ||
+              sh?.shipmentReference;
+          }
+          if (!resolvedSalesContractId && sh?.salesContractId) {
+            resolvedSalesContractId = sh.salesContractId;
+          }
+          if (
+            !resolvedContractNumber &&
+            (sh as any)?.salesContract?.contractNumber
+          ) {
+            resolvedContractNumber = (sh as any).salesContract.contractNumber;
+          }
+          if (
+            !contractExportCommercialCode &&
+            (sh as any)?.salesContract?.exportCommercialCode
+          ) {
+            contractExportCommercialCode = (sh as any).salesContract
+              .exportCommercialCode;
+          }
+        } catch (e) {
+          this.logger.warn(
+            `Could not resolve businessReference for shipment #${effectivePrimaryShipmentId}: ${e.message}`,
+          );
+        }
+      }
+      if (
+        (!businessRef ||
+          !contractExportCommercialCode ||
+          !resolvedContractNumber) &&
+        resolvedSalesContractId
+      ) {
+        try {
+          const sc = await this.contractModel.findByPk(
+            resolvedSalesContractId,
+            {
+              include: [
+                { model: BusinessTransaction, as: 'businessTransaction' },
+              ],
+              ...txFindOpts,
+            },
+          );
+          if (!businessRef) {
+            businessRef = sc?.businessTransaction?.businessReference;
+          }
+          if (!resolvedContractNumber && sc?.contractNumber) {
+            resolvedContractNumber = sc.contractNumber;
+          }
+          if (!contractExportCommercialCode && sc?.exportCommercialCode) {
+            contractExportCommercialCode = sc.exportCommercialCode;
+          }
+        } catch (e) {
+          this.logger.warn(
+            `Could not resolve businessReference for contract #${resolvedSalesContractId}: ${e.message}`,
+          );
+        }
+      }
+
+      // Allocate invoice number & sequence AFTER lock and duplicate/eligibility checks pass
+      const resolvedInvoiceCode = this.resolveExportCommercialCode(
+        {
+          exportCommercialCode: contractExportCommercialCode,
+          contractNumber: resolvedContractNumber,
+        },
+        resolvedContractNumber,
+      );
+      let invoiceNumber = dto.invoiceNumber;
+      let sequenceNumber = dto.sequenceNumber || 0;
+
+      if (!invoiceNumber) {
+        const consumed = await this.invoiceNumberService.consumeNextNumber(
+          companyId,
+          resolvedInvoiceCode,
+          dto.sequenceNumber,
+          transaction,
+        );
+        invoiceNumber = consumed.invoiceNumber;
+        sequenceNumber = consumed.sequenceNumber;
+      } else if (dto.sequenceNumber) {
+        await this.invoiceNumberService.consumeNextNumber(
+          companyId,
+          resolvedInvoiceCode,
+          dto.sequenceNumber,
+          transaction,
         );
       }
-    }
 
-    let businessRef = dto.metadata?.businessReference;
-    if (!businessRef && effectivePrimaryShipmentId) {
-      try {
-        const sh = await this.shipmentModel.findByPk(effectivePrimaryShipmentId, {
-          include: [{ model: BusinessTransaction, as: 'businessTransaction' }],
-        });
-        businessRef = sh?.businessTransaction?.businessReference || sh?.shipmentReference;
-      } catch (e) {
-        this.logger.warn(`Could not resolve businessReference for shipment #${effectivePrimaryShipmentId}: ${e.message}`);
-      }
-    }
-    if (!businessRef && dto.salesContractId) {
-      try {
-        const sc = await this.contractModel.findByPk(dto.salesContractId, {
-          include: [{ model: BusinessTransaction, as: 'businessTransaction' }],
-        });
-        businessRef = sc?.businessTransaction?.businessReference;
-      } catch (e) {
-        this.logger.warn(`Could not resolve businessReference for contract #${dto.salesContractId}: ${e.message}`);
-      }
-    }
+      const created = await this.invoiceModel.create(
+        {
+          companyId,
+          salesContractId: resolvedSalesContractId || null,
+          shipmentId: effectivePrimaryShipmentId,
+          purchaseContractId: dto.purchaseContractId || null,
+          invoiceNumber,
+          sequenceNumber,
+          invoiceDate: dto.invoiceDate || new Date().toISOString().split('T')[0],
+          status: dto.status || 'Draft',
+          exporterRef: dto.exporterRef || 'I.E.C. NO.0307027422',
+          sellerOrderNo: dto.sellerOrderNo || resolvedContractNumber || null,
+          sellerOrderDate: dto.sellerOrderDate || null,
+          otherRef: dto.otherRef || null,
+          buyerOrderNo: dto.buyerOrderNo || null,
+          buyerOrderDate: dto.buyerOrderDate || null,
+          sellerDetails: dto.sellerDetails || null,
+          consigneeDetails: dto.consigneeDetails || null,
+          notifyPartyDetails: dto.notifyPartyDetails || null,
+          buyerOtherThanConsignee: dto.buyerOtherThanConsignee || null,
+          countryOfOrigin: dto.countryOfOrigin || 'Kazakhstan',
+          countryOfFinalDestination: dto.countryOfFinalDestination || '',
+          termsOfDeliveryPayment: dto.termsOfDeliveryPayment || '',
+          carriageBy: dto.carriageBy || 'ROAD',
+          placeOfLoading: dto.placeOfLoading || '',
+          placeOfUnloading: dto.placeOfUnloading || '',
+          finalDestination: dto.finalDestination || '',
+          truckNumbers: dto.truckNumbers || [],
+          containerNumbers: dto.containerNumbers || [],
+          goodsItems: goods,
+          currency,
+          totalQuantity: finalTotalQty,
+          totalAmount: finalTotalAmount,
+          amountChargeable,
+          amountInWords: words,
+          bankKey: dto.bankKey || null,
+          bankDetails: bankDetails || null,
+          declaration:
+            dto.declaration ||
+            'WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.',
+          signatureUrl: dto.signatureUrl || null,
+          stampUrl: dto.stampUrl || null,
+          signatoryName: dto.signatoryName || null,
+          signatoryDesignation: dto.signatoryDesignation || null,
+          remarks: dto.remarks || null,
+          metadata: {
+            ...(dto.metadata || {}),
+            ...(businessRef ? { businessReference: businessRef } : {}),
+            ...(dto.placeOfReceiptByPreCarrier
+              ? { placeOfReceiptByPreCarrier: dto.placeOfReceiptByPreCarrier }
+              : {}),
+            ...(isGroupedInvoice
+              ? {
+                  isMultiShipment: true,
+                  ...(dto.stuffingGroupId
+                    ? { stuffingGroupId: dto.stuffingGroupId }
+                    : {}),
+                  ...(resolvedStuffingIds.length > 0
+                    ? { stuffingIds: resolvedStuffingIds }
+                    : {}),
+                  ...(requestedExecutionGroupIds.length > 0
+                    ? { executionGroupIds: requestedExecutionGroupIds }
+                    : {}),
+                  ...(resolvedGroupShipmentIds.length > 0
+                    ? { shipmentIds: resolvedGroupShipmentIds }
+                    : {}),
+                  ...(mappedShipmentReferences.length > 0
+                    ? { shipmentReferences: mappedShipmentReferences }
+                    : {}),
+                }
+              : {}),
+          },
+          createdBy: user?.id || null,
+          updatedBy: user?.id || null,
+        },
+        txFindOpts,
+      );
 
-    const created = await this.invoiceModel.create({
-      companyId,
-      salesContractId: dto.salesContractId || null,
-      shipmentId: effectivePrimaryShipmentId,
-      purchaseContractId: dto.purchaseContractId || null,
-      invoiceNumber,
-      sequenceNumber,
-      invoiceDate: dto.invoiceDate || new Date().toISOString().split('T')[0],
-      status: dto.status || 'Draft',
-      exporterRef: dto.exporterRef || 'I.E.C. NO.0307027422',
-      sellerOrderNo: dto.sellerOrderNo || contractNumber || null,
-      sellerOrderDate: dto.sellerOrderDate || null,
-      otherRef: dto.otherRef || null,
-      buyerOrderNo: dto.buyerOrderNo || null,
-      buyerOrderDate: dto.buyerOrderDate || null,
-      sellerDetails: dto.sellerDetails || null,
-      consigneeDetails: dto.consigneeDetails || null,
-      notifyPartyDetails: dto.notifyPartyDetails || null,
-      buyerOtherThanConsignee: dto.buyerOtherThanConsignee || null,
-      countryOfOrigin: dto.countryOfOrigin || 'Kazakhstan',
-      countryOfFinalDestination: dto.countryOfFinalDestination || '',
-      termsOfDeliveryPayment: dto.termsOfDeliveryPayment || '',
-      carriageBy: dto.carriageBy || 'ROAD',
-      placeOfLoading: dto.placeOfLoading || '',
-      placeOfUnloading: dto.placeOfUnloading || '',
-      finalDestination: dto.finalDestination || '',
-      truckNumbers: dto.truckNumbers || [],
-      containerNumbers: dto.containerNumbers || [],
-      goodsItems: goods,
-      currency,
-      totalQuantity: finalTotalQty,
-      totalAmount: finalTotalAmount,
-      amountChargeable,
-      amountInWords: words,
-      bankKey: dto.bankKey || null,
-      bankDetails: bankDetails || null,
-      declaration:
-        dto.declaration ||
-        'WE HEREBY CERTIFY THAT THE GOODS SUPPLIED ARE OF 100% KAZAKHSTAN ORIGIN.',
-      signatureUrl: dto.signatureUrl || null,
-      stampUrl: dto.stampUrl || null,
-      signatoryName: dto.signatoryName || null,
-      signatoryDesignation: dto.signatoryDesignation || null,
-      remarks: dto.remarks || null,
-      metadata: {
-        ...(dto.metadata || {}),
-        ...(businessRef ? { businessReference: businessRef } : {}),
-        ...(dto.placeOfReceiptByPreCarrier
-          ? { placeOfReceiptByPreCarrier: dto.placeOfReceiptByPreCarrier }
-          : {}),
-        ...(isGroupedInvoice
-          ? {
-              isMultiShipment: true,
-              ...(dto.stuffingGroupId
-                ? { stuffingGroupId: dto.stuffingGroupId }
-                : {}),
-              ...(resolvedGroupShipmentIds.length > 0
-                ? { shipmentIds: resolvedGroupShipmentIds }
-                : {}),
-            }
-          : {}),
-      },
-      createdBy: user?.id || null,
-      updatedBy: user?.id || null,
+      if (
+        isGroupedInvoice &&
+        this.invoiceStuffingGroupModel &&
+        typeof this.invoiceStuffingGroupModel.create === 'function'
+      ) {
+        const groupLinkPayload = {
+          exportInvoiceId: created.id,
+          stuffingGroupId: dto.stuffingGroupId || null,
+          shipmentIds: resolvedGroupShipmentIds,
+        };
+        if (transaction) {
+          await this.invoiceStuffingGroupModel.create(
+            groupLinkPayload,
+            txFindOpts,
+          );
+        } else {
+          await this.invoiceStuffingGroupModel.create(groupLinkPayload);
+        }
+      }
+
+      return created;
     });
-
-    if (
-      isGroupedInvoice &&
-      this.invoiceStuffingGroupModel &&
-      typeof this.invoiceStuffingGroupModel.create === 'function'
-    ) {
-      await this.invoiceStuffingGroupModel.create({
-        exportInvoiceId: created.id,
-        stuffingGroupId: dto.stuffingGroupId || null,
-        shipmentIds: resolvedGroupShipmentIds,
-      });
-    }
-
-    return created;
   }
 
   /**
@@ -1556,8 +2591,65 @@ export class ExportInvoicesService {
       where.salesContractId = query.salesContractId;
     }
 
+    const seqForSearch = (this.invoiceModel as any)?.sequelize;
+    const findMappedInvoiceIdsByShipmentIds = async (
+      sIds: number[],
+    ): Promise<number[]> => {
+      const cleanIds = Array.from(
+        new Set(sIds.map(Number).filter((v) => Number.isSafeInteger(v) && v > 0)),
+      );
+      if (cleanIds.length === 0) return [];
+      const found = new Set<number>();
+      if (seqForSearch && typeof seqForSearch.query === 'function') {
+        try {
+          const [rowsA]: any = await seqForSearch.query(
+            `SELECT export_invoice_id AS id
+             FROM export_invoice_stuffing_groups
+             WHERE jsonb_typeof(shipment_ids) = 'array'
+               AND EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements_text(shipment_ids) AS elem(val)
+                 WHERE elem.val ~ '^[0-9]+$' AND elem.val::int IN (:cleanIds)
+               )`,
+            { replacements: { cleanIds } },
+          );
+          for (const r of Array.isArray(rowsA) ? rowsA : []) {
+            if (r?.id) found.add(Number(r.id));
+          }
+          const [rowsB]: any = await seqForSearch.query(
+            `SELECT id
+             FROM export_invoices
+             WHERE jsonb_typeof(metadata->'shipmentIds') = 'array'
+               AND EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements_text(metadata->'shipmentIds') AS elem(val)
+                 WHERE elem.val ~ '^[0-9]+$' AND elem.val::int IN (:cleanIds)
+               )`,
+            { replacements: { cleanIds } },
+          );
+          for (const r of Array.isArray(rowsB) ? rowsB : []) {
+            if (r?.id) found.add(Number(r.id));
+          }
+        } catch (err) {
+          this.logger.warn(
+            `Could not query mapped invoice IDs by shipmentIds: ${err.message}`,
+          );
+        }
+      }
+      return Array.from(found);
+    };
+
+    const andConditions: any[] = [];
+
     if (query.shipmentId) {
-      where.shipmentId = query.shipmentId;
+      const targetSid = Number(query.shipmentId);
+      const mappedInvIds = await findMappedInvoiceIdsByShipmentIds([targetSid]);
+      andConditions.push({
+        [Op.or]: [
+          { shipmentId: query.shipmentId },
+          ...(mappedInvIds.length > 0 ? [{ id: { [Op.in]: mappedInvIds } }] : []),
+        ],
+      });
     }
 
     if (query.status && query.status !== 'all') {
@@ -1594,12 +2686,15 @@ export class ExportInvoicesService {
         });
         const cIds = contracts.map((c) => c.id);
         const sIds = shipments.map((s) => s.id);
-        where[Op.or] = [
-          ...(where[Op.or] || []),
-          ...(cIds.length > 0 ? [{ salesContractId: { [Op.in]: cIds } }] : []),
-          ...(sIds.length > 0 ? [{ shipmentId: { [Op.in]: sIds } }] : []),
-          { 'metadata.businessReference': query.businessReference.trim().toUpperCase() },
-        ];
+        const mappedInvIds = await findMappedInvoiceIdsByShipmentIds(sIds);
+        andConditions.push({
+          [Op.or]: [
+            ...(cIds.length > 0 ? [{ salesContractId: { [Op.in]: cIds } }] : []),
+            ...(sIds.length > 0 ? [{ shipmentId: { [Op.in]: sIds } }] : []),
+            ...(mappedInvIds.length > 0 ? [{ id: { [Op.in]: mappedInvIds } }] : []),
+            { 'metadata.businessReference': query.businessReference.trim().toUpperCase() },
+          ],
+        });
       }
     }
 
@@ -1630,15 +2725,23 @@ export class ExportInvoicesService {
           });
           const cIds = contracts.map((c) => c.id);
           const sIds = shipments.map((s) => s.id);
+          const mappedInvIds = await findMappedInvoiceIdsByShipmentIds(sIds);
           if (cIds.length > 0) {
             orConditions.push({ salesContractId: { [Op.in]: cIds } });
           }
           if (sIds.length > 0) {
             orConditions.push({ shipmentId: { [Op.in]: sIds } });
           }
+          if (mappedInvIds.length > 0) {
+            orConditions.push({ id: { [Op.in]: mappedInvIds } });
+          }
         }
       }
-      where[Op.or] = orConditions;
+      andConditions.push({ [Op.or]: orConditions });
+    }
+
+    if (andConditions.length > 0) {
+      where[Op.and] = andConditions;
     }
 
     const sortBy = query.sortBy || 'createdAt';
@@ -1734,10 +2837,21 @@ export class ExportInvoicesService {
         plain.shipment?.shipmentReference ||
         null;
       const groupShipmentIds = Array.isArray(plain.stuffingGroupLink?.shipmentIds)
-        ? plain.stuffingGroupLink.shipmentIds
+        ? plain.stuffingGroupLink.shipmentIds.map(Number).filter((id: number) => id > 0)
         : Array.isArray(plain.metadata?.shipmentIds)
-          ? plain.metadata.shipmentIds
+          ? plain.metadata.shipmentIds.map(Number).filter((id: number) => id > 0)
           : [];
+      const stuffingIds = Array.isArray(plain.metadata?.stuffingIds)
+        ? plain.metadata.stuffingIds.map(Number).filter((id: number) => id > 0)
+        : [];
+      const executionGroupIds = Array.isArray(plain.metadata?.executionGroupIds)
+        ? plain.metadata.executionGroupIds
+            .map(Number)
+            .filter((id: number) => id > 0)
+        : [];
+      const shipmentReferences = Array.isArray(plain.metadata?.shipmentReferences)
+        ? plain.metadata.shipmentReferences
+        : [];
       const stuffingGroupId =
         plain.stuffingGroupLink?.stuffingGroupId ||
         plain.metadata?.stuffingGroupId ||
@@ -1745,6 +2859,8 @@ export class ExportInvoicesService {
       const isMultiShipment = Boolean(
         stuffingGroupId ||
           groupShipmentIds.length > 1 ||
+          stuffingIds.length > 1 ||
+          executionGroupIds.length > 1 ||
           plain.metadata?.isMultiShipment,
       );
 
@@ -1755,7 +2871,10 @@ export class ExportInvoicesService {
           ? {
               isMultiShipment: true,
               stuffingGroupId,
+              executionGroupIds,
+              stuffingIds,
               shipmentIds: groupShipmentIds,
+              shipmentReferences,
             }
           : {}),
       };
@@ -1773,7 +2892,8 @@ export class ExportInvoicesService {
   }
 
   /**
-   * Retrieves a single Export Invoice by ID
+   * Retrieves a single Export Invoice by ID, hydrating all mapped shipments
+   * and stuffing executions from ExportInvoiceStuffingGroup rather than only shipment_id.
    */
   async findOne(id: number, user?: any) {
     const findOneIncludes: any[] = [
@@ -1852,8 +2972,184 @@ export class ExportInvoicesService {
       }
     }
 
+    const groupLink = plain.stuffingGroupLink;
+    const grpId =
+      groupLink?.stuffingGroupId || plain.metadata?.stuffingGroupId || null;
+    const executionGroupIds: number[] = Array.isArray(
+      plain.metadata?.executionGroupIds,
+    )
+      ? plain.metadata.executionGroupIds
+          .map(Number)
+          .filter((sid: number) => Number.isSafeInteger(sid) && sid > 0)
+      : grpId
+        ? [Number(grpId)]
+        : [];
+    let grpStuffingIds: number[] = Array.isArray(plain.metadata?.stuffingIds)
+      ? plain.metadata.stuffingIds
+          .map(Number)
+          .filter((sid: number) => Number.isSafeInteger(sid) && sid > 0)
+      : [];
+
+    let grpShipmentIds: number[] = Array.isArray(groupLink?.shipmentIds)
+      ? groupLink.shipmentIds
+          .map(Number)
+          .filter((sid: number) => Number.isSafeInteger(sid) && sid > 0)
+      : Array.isArray(plain.metadata?.shipmentIds)
+        ? plain.metadata.shipmentIds
+            .map(Number)
+            .filter((sid: number) => Number.isSafeInteger(sid) && sid > 0)
+        : [];
+
+    if (
+      grpShipmentIds.length === 0 &&
+      executionGroupIds.length > 0 &&
+      this.stuffingGroupItemModel &&
+      typeof this.stuffingGroupItemModel.findAll === 'function'
+    ) {
+      try {
+        const grpItems = await this.stuffingGroupItemModel.findAll({
+          where: { stuffingGroupId: { [Op.in]: executionGroupIds } },
+          order: [['sequenceOrder', 'ASC']],
+        });
+        grpShipmentIds = Array.from(
+          new Set(
+            (grpItems || [])
+              .map((it: any) => Number(it.shipmentId))
+              .filter((sid) => Number.isSafeInteger(sid) && sid > 0),
+          ),
+        );
+        if (grpStuffingIds.length === 0) {
+          grpStuffingIds = Array.from(
+            new Set(
+              (grpItems || [])
+                .map((it: any) => Number(it.shipmentStuffingId))
+                .filter((sid) => Number.isSafeInteger(sid) && sid > 0),
+            ),
+          );
+        }
+      } catch (e) {
+        this.logger.warn(
+          `Could not resolve group shipments in findOne for invoice #${id}: ${e.message}`,
+        );
+      }
+    }
+
+    if (
+      grpShipmentIds.length === 0 &&
+      grpStuffingIds.length > 0 &&
+      this.stuffingModel &&
+      typeof this.stuffingModel.findAll === 'function'
+    ) {
+      try {
+        const mappedStuffings = await this.stuffingModel.findAll({
+          where: { id: { [Op.in]: grpStuffingIds } },
+        });
+        const byStId = new Map<number, any>(
+          (mappedStuffings || []).map((st: any) => [Number(st.id), st]),
+        );
+        grpShipmentIds = Array.from(
+          new Set(
+            grpStuffingIds
+              .map((stId) => Number(byStId.get(stId)?.shipmentId))
+              .filter((sid) => Number.isSafeInteger(sid) && sid > 0),
+          ),
+        );
+      } catch (e) {
+        this.logger.warn(
+          `Could not resolve stuffings in findOne for invoice #${id}: ${e.message}`,
+        );
+      }
+    }
+
+    const isMulti = Boolean(
+      grpId ||
+        grpShipmentIds.length > 1 ||
+        grpStuffingIds.length > 1 ||
+        executionGroupIds.length > 1 ||
+        plain.metadata?.isMultiShipment,
+    );
+
+    let mappedShipments: any[] = [];
+    let mappedShipmentReferences: string[] = Array.isArray(
+      plain.metadata?.shipmentReferences,
+    )
+      ? plain.metadata.shipmentReferences
+      : [];
+    let mappedBusinessRef: string | null = null;
+
+    if (
+      (isMulti || groupLink) &&
+      grpShipmentIds.length > 0 &&
+      typeof this.shipmentModel?.findAll === 'function'
+    ) {
+      try {
+        const fetchedShipments = await this.shipmentModel.findAll({
+          where: { id: { [Op.in]: grpShipmentIds } },
+          include: [
+            {
+              model: ShipmentStuffing,
+              as: 'stuffingExecution',
+              required: false,
+            },
+            {
+              model: BusinessTransaction,
+              as: 'businessTransaction',
+              attributes: ['id', 'businessReference'],
+              required: false,
+            },
+          ],
+        });
+        if (Array.isArray(fetchedShipments) && fetchedShipments.length > 0) {
+          const byId = new Map<number, any>(
+            fetchedShipments.map((sh: any) => [
+              Number(sh.id),
+              typeof sh.get === 'function' ? sh.get({ plain: true }) : sh,
+            ]),
+          );
+          mappedShipments = grpShipmentIds
+            .map((sid) => byId.get(sid))
+            .filter(Boolean);
+
+          if (mappedShipments.length > 0) {
+            mappedShipmentReferences = mappedShipments.map(
+              (sh) => sh.shipmentReference || `SHP-${sh.id}`,
+            );
+            const derivedStuffingIds = Array.from(
+              new Set(
+                mappedShipments
+                  .map((sh) => Number(sh.stuffingExecution?.id))
+                  .filter((sid) => Number.isSafeInteger(sid) && sid > 0),
+              ),
+            );
+            if (derivedStuffingIds.length > 0 && grpStuffingIds.length === 0) {
+              grpStuffingIds = derivedStuffingIds;
+            }
+            const bRefs = Array.from(
+              new Set(
+                mappedShipments
+                  .map(
+                    (sh) =>
+                      sh.businessTransaction?.businessReference ||
+                      plain.salesContract?.businessTransaction?.businessReference,
+                  )
+                  .filter(Boolean),
+              ),
+            );
+            if (bRefs.length > 0) {
+              mappedBusinessRef = bRefs.join(', ');
+            }
+          }
+        }
+      } catch (e) {
+        this.logger.warn(
+          `Could not hydrate mapped shipments for invoice #${id}: ${e.message}`,
+        );
+      }
+    }
+
     const businessRef =
       plain.metadata?.businessReference ||
+      mappedBusinessRef ||
       plain.shipment?.businessTransaction?.businessReference ||
       plain.salesContract?.businessTransaction?.businessReference ||
       fallbackContract?.businessTransaction?.businessReference ||
@@ -1863,28 +3159,45 @@ export class ExportInvoicesService {
     (invoice as any).setDataValue('businessReference', businessRef);
     (invoice as any).businessReference = businessRef;
 
-    const groupLink = plain.stuffingGroupLink;
-    const grpShipmentIds = Array.isArray(groupLink?.shipmentIds)
-      ? groupLink.shipmentIds
-      : Array.isArray(plain.metadata?.shipmentIds)
-        ? plain.metadata.shipmentIds
-        : [];
-    const grpId =
-      groupLink?.stuffingGroupId || plain.metadata?.stuffingGroupId || null;
-    if (grpId || grpShipmentIds.length > 1 || plain.metadata?.isMultiShipment) {
+    const resolvedCodeForFindOne =
+      plain.salesContract?.exportCommercialCode ||
+      fallbackContract?.exportCommercialCode ||
+      null;
+    if (resolvedCodeForFindOne) {
+      (invoice as any).setDataValue(
+        'exportCommercialCode',
+        resolvedCodeForFindOne,
+      );
+      (invoice as any).exportCommercialCode = resolvedCodeForFindOne;
+    }
+
+    if (isMulti) {
       (invoice as any).setDataValue('isMultiShipment', true);
       (invoice as any).isMultiShipment = true;
       (invoice as any).setDataValue('stuffingGroupId', grpId);
       (invoice as any).stuffingGroupId = grpId;
+      (invoice as any).setDataValue('executionGroupIds', executionGroupIds);
+      (invoice as any).executionGroupIds = executionGroupIds;
+      (invoice as any).setDataValue('stuffingIds', grpStuffingIds);
+      (invoice as any).stuffingIds = grpStuffingIds;
       (invoice as any).setDataValue('shipmentIds', grpShipmentIds);
       (invoice as any).shipmentIds = grpShipmentIds;
+      (invoice as any).setDataValue(
+        'shipmentReferences',
+        mappedShipmentReferences,
+      );
+      (invoice as any).shipmentReferences = mappedShipmentReferences;
+      if (mappedShipments.length > 0) {
+        (invoice as any).setDataValue('shipments', mappedShipments);
+        (invoice as any).shipments = mappedShipments;
+      }
     }
 
     return invoice;
   }
 
   /**
-   * Updates an existing Export Invoice
+   * Updates an existing Export Invoice while preserving stuffing-group mappings
    */
   async update(id: number, dto: UpdateExportInvoiceDto, user?: any) {
     const invoice = await this.findOne(id, user);
@@ -1929,21 +3242,78 @@ export class ExportInvoicesService {
       };
     }
 
+    const existingMeta = invoice.metadata || {};
+    const invAny = invoice as any;
+    const isGrouped = Boolean(
+      invAny.isMultiShipment ||
+        invoice.stuffingGroupLink ||
+        existingMeta.isMultiShipment,
+    );
+
     const updatedMetadata = {
-      ...(invoice.metadata || {}),
+      ...existingMeta,
       ...(dto.metadata || {}),
       ...(dto.placeOfReceiptByPreCarrier
         ? { placeOfReceiptByPreCarrier: dto.placeOfReceiptByPreCarrier }
         : {}),
+      ...(isGrouped
+        ? {
+            isMultiShipment: true,
+            ...(invAny.stuffingGroupId || existingMeta.stuffingGroupId
+              ? {
+                  stuffingGroupId:
+                    invAny.stuffingGroupId || existingMeta.stuffingGroupId,
+                }
+              : {}),
+            ...(Array.isArray(invAny.executionGroupIds) &&
+            invAny.executionGroupIds.length > 0
+              ? { executionGroupIds: invAny.executionGroupIds }
+              : Array.isArray(existingMeta.executionGroupIds)
+                ? { executionGroupIds: existingMeta.executionGroupIds }
+                : {}),
+            ...(Array.isArray(invAny.stuffingIds) &&
+            invAny.stuffingIds.length > 0
+              ? { stuffingIds: invAny.stuffingIds }
+              : Array.isArray(existingMeta.stuffingIds)
+                ? { stuffingIds: existingMeta.stuffingIds }
+                : {}),
+            ...(Array.isArray(invAny.shipmentIds) &&
+            invAny.shipmentIds.length > 0
+              ? { shipmentIds: invAny.shipmentIds }
+              : Array.isArray(existingMeta.shipmentIds)
+                ? { shipmentIds: existingMeta.shipmentIds }
+                : {}),
+            ...(Array.isArray(invAny.shipmentReferences) &&
+            invAny.shipmentReferences.length > 0
+              ? { shipmentReferences: invAny.shipmentReferences }
+              : Array.isArray(existingMeta.shipmentReferences)
+                ? { shipmentReferences: existingMeta.shipmentReferences }
+                : {}),
+          }
+        : {}),
     };
 
+    const {
+      stuffingIds: _omitStuffingIds,
+      executionGroupIds: _omitExecutionGroupIds,
+      shipmentIds: _omitShipmentIds,
+      stuffingGroupId: _omitStuffingGroupId,
+      shipmentId: dtoShipmentId,
+      ...columnPatch
+    } = dto as any;
+
     await invoice.update({
-      ...dto,
+      ...columnPatch,
+      ...(isGrouped
+        ? {}
+        : dtoShipmentId !== undefined
+          ? { shipmentId: dtoShipmentId }
+          : {}),
       metadata: updatedMetadata,
       updatedBy: user?.id || invoice.updatedBy,
     });
 
-    return invoice;
+    return this.findOne(id, user);
   }
 
   /**
@@ -1960,12 +3330,12 @@ export class ExportInvoicesService {
    */
   async previewNextNumber(
     companyId: number | null,
-    contractNumber: string,
+    contractNumber?: string | null,
     manualSequence?: number | string,
   ) {
     return this.invoiceNumberService.previewNextNumber(
       companyId,
-      contractNumber,
+      contractNumber || 'SC000000',
       manualSequence,
     );
   }

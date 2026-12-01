@@ -91,6 +91,14 @@ export class CreateExportInvoiceDto {
   shipmentIds?: number[];
 
   @IsOptional()
+  @IsArray()
+  stuffingIds?: number[];
+
+  @IsOptional()
+  @IsArray()
+  executionGroupIds?: number[];
+
+  @IsOptional()
   @IsNumber()
   purchaseContractId?: number;
 

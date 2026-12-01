@@ -280,4 +280,69 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
       expect.objectContaining({ contractId: 101, action: 'contract_created' }),
     );
   });
+
+  it('create() auto-generates 5-digit exportCommercialCode starting at 00125 independently of contractNumber', async () => {
+    mockSequelize.query.mockResolvedValueOnce([]);
+
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      contractNumber: 'AA.12627',
+      exportCommercialCode: '99999', // caller attempt must be ignored
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+    expect(created.contractNumber).toBe('AA.12627');
+    expect(created.exportCommercialCode).toBe('00125');
+  });
+
+  it('create() increments exportCommercialCode sequentially per company from existing codes', async () => {
+    mockSequelize.query.mockResolvedValueOnce([
+      { export_commercial_code: '00125', contract_number: 'AA.12627' },
+      { export_commercial_code: '00126', contract_number: 'AGPL.15012627' },
+    ]);
+
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      contractNumber: 'SC-2026-001',
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+    expect(created.exportCommercialCode).toBe('00127');
+  });
+
+  it('update() preserves exportCommercialCode immutability even if dto passes a new value', async () => {
+    const mockExistingContract: any = {
+      id: 101,
+      companyId: 1,
+      contractNumber: 'AA.12627',
+      exportCommercialCode: '00125',
+      originTransportMode: 'sea',
+      destinationTransportMode: 'sea',
+      transportMode: 'sea',
+      totalQuantity: 88,
+      totalAmount: 44000,
+      status: 'Draft',
+      printOverrides: {},
+      update: jest.fn().mockResolvedValue(true),
+    };
+    jest.spyOn(service, 'findOne').mockResolvedValue(mockExistingContract);
+
+    await service.update(
+      101,
+      {
+        exportCommercialCode: '00999',
+        remarks: 'Updated remarks',
+      } as any,
+      { companyId: 1, userId: 1 },
+    );
+
+    expect(mockExistingContract.update).toHaveBeenCalledTimes(1);
+    const updateArg = mockExistingContract.update.mock.calls[0][0];
+    expect(updateArg.exportCommercialCode).toBeUndefined();
+    expect(updateArg.remarks).toBe('Updated remarks');
+  });
 });

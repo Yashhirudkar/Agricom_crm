@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { ExportInvoiceSequence } from '../models/export-invoice-sequence.model';
 import { ExportInvoice } from '../models/export-invoice.model';
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 
 export interface IInvoiceNumberGenerator {
   previewNextNumber(
@@ -20,6 +20,7 @@ export interface IInvoiceNumberGenerator {
     companyId: number | null,
     contractNumber: string,
     explicitSequence?: number | null,
+    transaction?: Transaction,
   ): Promise<{ invoiceNumber: string; sequenceNumber: number }>;
 
   setInitialSequence(
@@ -147,9 +148,14 @@ export class InvoiceNumberService implements IInvoiceNumberGenerator {
     companyId: number | null,
     contractNumber: string,
     explicitSequence?: number | null,
+    transaction?: Transaction,
   ): Promise<{ invoiceNumber: string; sequenceNumber: number }> {
     const prefix = this.DEFAULT_PREFIX;
     const cleanContract = this.sanitizeContractNumber(contractNumber);
+    const txOpt = transaction ? { transaction } : {};
+    const txLockOpt = transaction
+      ? { transaction, lock: transaction.LOCK.UPDATE }
+      : {};
 
     let chosenSeq: number;
 
@@ -160,20 +166,26 @@ export class InvoiceNumberService implements IInvoiceNumberGenerator {
       whereClause.companyId = null;
     }
 
-    let seqRecord = await this.sequenceModel.findOne({ where: whereClause });
+    let seqRecord = await this.sequenceModel.findOne({
+      where: whereClause,
+      ...txLockOpt,
+    });
 
     if (explicitSequence && explicitSequence > 0) {
       chosenSeq = explicitSequence;
       if (!seqRecord) {
-        seqRecord = await this.sequenceModel.create({
-          companyId,
-          prefix,
-          currentSequence: chosenSeq,
-          paddingLength: this.DEFAULT_PADDING,
-        });
+        seqRecord = await this.sequenceModel.create(
+          {
+            companyId,
+            prefix,
+            currentSequence: chosenSeq,
+            paddingLength: this.DEFAULT_PADDING,
+          },
+          txOpt,
+        );
       } else if (chosenSeq >= seqRecord.currentSequence) {
         seqRecord.currentSequence = chosenSeq;
-        await seqRecord.save();
+        await seqRecord.save(txOpt);
       }
     } else {
       if (!seqRecord) {
@@ -181,20 +193,24 @@ export class InvoiceNumberService implements IInvoiceNumberGenerator {
         const maxInv = await this.invoiceModel.findOne({
           where: companyId ? { companyId } : {},
           order: [['sequenceNumber', 'DESC']],
+          ...txOpt,
         });
         const startingSeq = maxInv && maxInv.sequenceNumber > 0 ? maxInv.sequenceNumber : 29;
         chosenSeq = startingSeq + 1;
 
-        seqRecord = await this.sequenceModel.create({
-          companyId,
-          prefix,
-          currentSequence: chosenSeq,
-          paddingLength: this.DEFAULT_PADDING,
-        });
+        seqRecord = await this.sequenceModel.create(
+          {
+            companyId,
+            prefix,
+            currentSequence: chosenSeq,
+            paddingLength: this.DEFAULT_PADDING,
+          },
+          txOpt,
+        );
       } else {
         chosenSeq = seqRecord.currentSequence + 1;
         seqRecord.currentSequence = chosenSeq;
-        await seqRecord.save();
+        await seqRecord.save(txOpt);
       }
     }
 

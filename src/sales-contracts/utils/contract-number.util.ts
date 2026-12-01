@@ -238,3 +238,66 @@ export async function generateNextContractNumber(opts: {
   // Final contract number format: <prefix>.<sequence><fySuffix>
   return `${prefix}.${nextSequence}${fySuffix}`;
 }
+
+/**
+ * Generate the next independent 5-digit exportCommercialCode per company (starting at '00125').
+ *
+ * Strategy (concurrency-safe via row locking):
+ *  1. Inside the caller's transaction, lock existing sales_contracts for the company with FOR UPDATE.
+ *  2. Scan numeric export_commercial_code values (or legacy 5-digit numeric contract_number values)
+ *     to find the highest numeric sequence and build a collision set.
+ *  3. Start at Math.max(125, maxNumeric + 1) and skip any code already in use.
+ *  4. Return a 5-digit zero-padded string (e.g. '00125', '00126', ...).
+ *
+ * MUST be called inside an active Sequelize transaction.
+ */
+export async function generateNextExportCommercialCode(opts: {
+  sequelize: Sequelize;
+  companyId?: number | null;
+  transaction: Transaction;
+}): Promise<string> {
+  const { sequelize, companyId, transaction } = opts;
+
+  const rawRows = await sequelize.query<{
+    export_commercial_code?: string | null;
+    contract_number?: string | null;
+  }>(
+    `SELECT export_commercial_code, contract_number
+     FROM sales_contracts
+     WHERE COALESCE(company_id, 0) = COALESCE(:companyId, 0)
+     FOR UPDATE`,
+    {
+      replacements: { companyId: companyId ?? null },
+      type: QueryTypes.SELECT,
+      transaction,
+    },
+  );
+
+  const rows = Array.isArray(rawRows) ? rawRows : [];
+  const usedCodes = new Set<string>();
+  let maxNumeric = 0;
+
+  for (const row of rows) {
+    const code = String(row?.export_commercial_code || '').trim();
+    if (code) {
+      usedCodes.add(code);
+      if (/^\d+$/.test(code)) {
+        maxNumeric = Math.max(maxNumeric, parseInt(code, 10));
+      }
+      continue;
+    }
+
+    const contractNo = String(row?.contract_number || '').trim();
+    if (/^\d{5}$/.test(contractNo)) {
+      usedCodes.add(contractNo);
+      maxNumeric = Math.max(maxNumeric, parseInt(contractNo, 10));
+    }
+  }
+
+  let nextSeq = Math.max(125, maxNumeric > 0 ? maxNumeric + 1 : 125);
+  while (usedCodes.has(String(nextSeq).padStart(5, '0'))) {
+    nextSeq += 1;
+  }
+
+  return String(nextSeq).padStart(5, '0');
+}
