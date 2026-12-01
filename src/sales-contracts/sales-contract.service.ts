@@ -430,6 +430,7 @@ export class SalesContractService implements OnModuleInit {
 
           return {
             ...item,
+            origin: item.origin?.trim() || dto.originCountry?.trim() || null,
             containerType: itemContainerType,
             tolerancePercentage: itemTolerance,
             quantityDescription: qtyDesc,
@@ -1186,6 +1187,18 @@ export class SalesContractService implements OnModuleInit {
             );
 
           if (existing) {
+            const incomingOrigin =
+              typeof item.origin === 'string'
+                ? item.origin.trim()
+                : typeof item.originCountry === 'string'
+                  ? item.originCountry.trim()
+                  : '';
+            const originToSave =
+              incomingOrigin ||
+              existing.origin?.trim() ||
+              dto.originCountry?.trim() ||
+              contract.originCountry?.trim() ||
+              null;
             const qualityToSave =
               item.quality !== undefined &&
               item.quality !== null &&
@@ -1195,6 +1208,7 @@ export class SalesContractService implements OnModuleInit {
             await existing.update(
               {
                 ...item,
+                origin: originToSave,
                 quality: qualityToSave,
                 containerType: itemContainerType,
                 tolerancePercentage: itemTolerance,
@@ -1208,6 +1222,13 @@ export class SalesContractService implements OnModuleInit {
             const created = await this.itemModel.create(
               {
                 ...item,
+                origin:
+                  (typeof item.origin === 'string' && item.origin.trim()) ||
+                  (typeof item.originCountry === 'string' &&
+                    item.originCountry.trim()) ||
+                  dto.originCountry?.trim() ||
+                  contract.originCountry?.trim() ||
+                  null,
                 containerType: itemContainerType,
                 tolerancePercentage: itemTolerance,
                 quantityDescription: qtyDesc,
