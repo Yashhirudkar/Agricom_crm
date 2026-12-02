@@ -65,30 +65,34 @@ export class PartnerDnbReport extends Model<PartnerDnbReport> {
   @Column({ field: 'file_size', type: DataType.INTEGER })
   declare fileSize: number;
 
-  @AllowNull(false)
+  @AllowNull(true)
   @Column({ field: 'risk_factor', type: DataType.STRING(20) })
-  declare riskFactor: string; // 'LOW' | 'MODERATE' | 'HIGH'
+  declare riskFactor: string | null; // 'LOW' | 'MODERATE' | 'HIGH' | null
 
-  @AllowNull(false)
+  @AllowNull(true)
   @Column({ field: 'credit_limit', type: DataType.DECIMAL(15, 2) })
-  declare creditLimit: number;
+  declare creditLimit: number | null;
 
-  @AllowNull(false)
+  @AllowNull(true)
   @Column({ field: 'failure_score', type: DataType.STRING(50) })
-  declare failureScore: string; // 'HIGH_RISK' | 'MODERATE_HIGH' | 'MODERATE' | 'MODERATE_LOW' | 'LOW_RISK'
+  declare failureScore: string | null;
 
-  @AllowNull(false)
+  @AllowNull(true)
   @Column({ type: DataType.INTEGER })
-  declare paydex: number;
+  declare paydex: number | null;
 
-  @AllowNull(false)
+  @AllowNull(true)
   @Column({ field: 'dnb_rating', type: DataType.STRING(50) })
-  declare dnbRating: string;
+  declare dnbRating: string | null;
 
   @AllowNull(false)
   @Default('MANUAL')
   @Column({ type: DataType.STRING(20) })
   declare source: string; // 'MANUAL' | 'DNB_API' | 'IMPORT'
+
+  @AllowNull(true)
+  @Column({ field: 'extracted_data', type: DataType.JSONB })
+  declare extractedData: Record<string, any> | null;
 
   @Default(true)
   @AllowNull(false)

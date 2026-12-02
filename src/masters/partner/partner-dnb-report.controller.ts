@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Param,
   Body,
   UseGuards,
@@ -22,18 +23,22 @@ import {
   PartnerDnbReportService,
   DNB_REPORT_UPLOAD_DIR,
 } from './partner-dnb-report.service';
-import { CreatePartnerDnbReportDto } from './dto/create-partner-dnb-report.dto';
+import {
+  CreatePartnerDnbReportDto,
+  UpdatePartnerDnbReportDto,
+} from './dto/create-partner-dnb-report.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../rbac/guards/permissions.guard';
 import { RequirePermission } from '../../rbac/decorators/require-permission.decorator';
 import { AuditLog } from '../../audit/decorators/audit-log.decorator';
 
-const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png'];
+const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
 const ALLOWED_MIME_TYPES = [
   'application/pdf',
   'image/jpeg',
   'image/jpg',
   'image/png',
+  'image/webp',
 ];
 
 export const dnbReportMulterConfig = {
@@ -57,7 +62,7 @@ export const dnbReportMulterConfig = {
     ) {
       return cb(
         new BadRequestException(
-          'Only PDF, JPG, JPEG, and PNG files under 10MB are allowed.',
+          'Only PDF, JPG, JPEG, PNG, and WEBP files under 10MB are allowed.',
         ),
         false,
       );
@@ -89,6 +94,24 @@ export class PartnerDnbReportController {
   ) {
     return await this.dnbReportService.createReport(
       partnerId,
+      dto,
+      file,
+      req.user,
+    );
+  }
+
+  @Patch('dnb-reports/:reportId')
+  @RequirePermission('partner:update')
+  @AuditLog({ entityType: 'PartnerDnbReport', action: 'UPDATE' })
+  @UseInterceptors(FileInterceptor('file', dnbReportMulterConfig))
+  async updateReport(
+    @Param('reportId', ParseIntPipe) reportId: number,
+    @Body() dto: UpdatePartnerDnbReportDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req: any,
+  ) {
+    return await this.dnbReportService.updateReport(
+      reportId,
       dto,
       file,
       req.user,
