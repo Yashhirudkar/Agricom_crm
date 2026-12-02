@@ -283,6 +283,27 @@ export async function up(queryInterface: QueryInterface): Promise<void> {
         allowNull: false,
         defaultValue: 0,
       },
+      sequence: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+      stage_order: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 1,
+      },
+      location_type: {
+        type: DataTypes.STRING(50),
+        allowNull: false,
+        defaultValue: 'Port of Loading (POL)',
+      },
+      purchase_contract_delivery_place_required: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+      },
+      sales_contract_delivery_place_required: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+      },
       status: {
         type: DataTypes.STRING(20),
         allowNull: false,
@@ -470,10 +491,11 @@ export async function up(queryInterface: QueryInterface): Promise<void> {
       name: { type: DataTypes.STRING(150), allowNull: false },
       category_id: {
         type: DataTypes.INTEGER,
-        allowNull: false,
+        allowNull: true,
         references: { model: 'categories', key: 'id' },
         onDelete: 'RESTRICT',
       },
+      country: { type: DataTypes.STRING(100), allowNull: true },
       country_id: {
         type: DataTypes.INTEGER,
         allowNull: false,
