@@ -28,6 +28,45 @@ export class PartnerFollowUpService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
+  private extractEnquirySyncDetails(dto: Partial<CreatePartnerFollowUpDto>) {
+    return {
+      closureReason: dto.closureReason,
+      closureRemark: dto.closureRemark,
+      freightAmount: dto.freightAmount,
+      freightCurrency: dto.freightCurrency,
+      containerCount: dto.containerCount,
+      truckCount: dto.truckCount,
+      wagonCount: dto.wagonCount,
+      vesselCount: dto.vesselCount,
+    };
+  }
+
+  private emitFreightConfirmationIfSaved(
+    enquiryId: string | number,
+    dto: Partial<CreatePartnerFollowUpDto>,
+    companyId?: number | null,
+  ): void {
+    const isConfirmed =
+      String(dto.status || '')
+        .trim()
+        .toUpperCase() === 'CONFIRMED';
+    if (isConfirmed && dto.freightAmount != null) {
+      this.eventEmitter.emit('freight-confirmation:updated', {
+        enquiryId: String(enquiryId),
+        companyId: companyId || null,
+      });
+    }
+  }
+
+  private stripEnquiryFreightFields(payload: Record<string, any>): void {
+    delete payload.freightAmount;
+    delete payload.freightCurrency;
+    delete payload.containerCount;
+    delete payload.truckCount;
+    delete payload.wagonCount;
+    delete payload.vesselCount;
+  }
+
   async create(
     dto: CreatePartnerFollowUpDto,
     user: any,
@@ -39,6 +78,7 @@ export class PartnerFollowUpService {
           payload.enquiryId ||
           (payload.entityType === 'enquiry' ? payload.entityId : null);
         delete payload.enquiryId;
+        this.stripEnquiryFreightFields(payload);
 
         if (payload.followupDate)
           payload.followupDate = new Date(payload.followupDate);
@@ -94,10 +134,12 @@ export class PartnerFollowUpService {
             enquiryId.toString(),
             dto.status,
             user?.userId,
-            {
-              closureReason: dto.closureReason,
-              closureRemark: dto.closureRemark,
-            },
+            this.extractEnquirySyncDetails(dto),
+          );
+          this.emitFreightConfirmationIfSaved(
+            enquiryId,
+            dto,
+            followUp.workspaceId,
           );
         }
 
@@ -244,6 +286,7 @@ export class PartnerFollowUpService {
       payload.enquiryId ||
       (payload.entityType === 'enquiry' ? payload.entityId : null);
     delete payload.enquiryId;
+    this.stripEnquiryFreightFields(payload);
 
     if (payload.followupDate)
       payload.followupDate = new Date(payload.followupDate);
@@ -257,10 +300,12 @@ export class PartnerFollowUpService {
         enquiryId,
         dto.status,
         user?.userId,
-        {
-          closureReason: dto.closureReason,
-          closureRemark: dto.closureRemark,
-        },
+        this.extractEnquirySyncDetails(dto),
+      );
+      this.emitFreightConfirmationIfSaved(
+        enquiryId,
+        dto,
+        followUp.workspaceId,
       );
     }
 

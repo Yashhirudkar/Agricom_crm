@@ -3,9 +3,11 @@ import {
   IsOptional,
   IsInt,
   IsDateString,
-  IsEnum,
-  IsBoolean,
+  IsNumber,
+  Min,
+  MaxLength,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreatePartnerFollowUpDto {
   @IsOptional()
@@ -57,4 +59,39 @@ export class CreatePartnerFollowUpDto {
   @IsOptional()
   @IsInt()
   entityId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  freightAmount?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  freightCurrency?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  containerCount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  truckCount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  wagonCount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  vesselCount?: number;
 }

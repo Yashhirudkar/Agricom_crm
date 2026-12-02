@@ -7,6 +7,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 
 @WebSocketGateway({
   cors: {
@@ -82,5 +83,13 @@ export class NotificationsGateway
     this.logger.log(
       `[NotificationsGateway] Emitted event '${event}' to room user-${userId}`,
     );
+  }
+
+  @OnEvent('freight-confirmation:updated')
+  handleFreightConfirmationUpdated(payload: {
+    enquiryId?: string;
+    companyId?: number | null;
+  }) {
+    this.server?.emit('freight-confirmation:updated', payload);
   }
 }

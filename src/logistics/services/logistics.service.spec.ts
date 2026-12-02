@@ -37,6 +37,8 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
 
     mockEnquiryModel = {
       findAndCountAll: jest.fn().mockResolvedValue({ rows: [], count: 0 }),
+      count: jest.fn().mockResolvedValue(0),
+      update: jest.fn().mockResolvedValue([0]),
     };
 
     service = new LogisticsService(
@@ -1280,6 +1282,132 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       } finally {
         errSpy.mockRestore();
       }
+    });
+  });
+
+  describe('findFreightConfirmationQueue', () => {
+    it('queries only confirmed enquiries with freight amount and shipment units and maps them cleanly', async () => {
+      const enquiryRow = {
+        toJSON: jest.fn().mockReturnValue({
+          id: 'enq-uuid-46',
+          enquiryNo: 'ENQ-000046',
+          enquiryDate: '2026-12-02',
+          quantity: 23,
+          shipmentType: 'TRUCK',
+          bidCurrency: 'CAD',
+          freightAmount: '2323.0000',
+          freightCurrency: 'CAD',
+          truckCount: 5,
+          containerCount: null,
+          wagonCount: null,
+          vesselCount: null,
+          product: { id: 1, name: 'Wheat' },
+          partner: { id: 2, entityName: 'Buyer Ltd' },
+          creator: { id: 7, name: 'Priya' },
+          transportDetails: [
+            {
+              id: 12,
+              sequence: 1,
+              origin: 'Almaty',
+              incoterm: 'DAP',
+              destination: 'Urumqi',
+            },
+          ],
+          destinations: [],
+          logistics: null,
+        }),
+      };
+      mockEnquiryModel.findAndCountAll.mockResolvedValueOnce({
+        rows: [enquiryRow],
+        count: 1,
+      });
+
+      const result = await service.findFreightConfirmationQueue(
+        { page: 1, limit: 10 },
+        1,
+      );
+
+      const queryArgs = mockEnquiryModel.findAndCountAll.mock.calls[0][0];
+      const andConditions = queryArgs.where[Op.and];
+      expect(andConditions).toEqual(
+        expect.arrayContaining([
+          { companyId: 1 },
+          { status: 'CONFIRMED' },
+          { freightAmount: { [Op.ne]: null } },
+        ]),
+      );
+      expect(result.total).toBe(1);
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].enquiryNo).toBe('ENQ-000046');
+      expect(result.data[0].shipmentType).toBe('TRUCK');
+      expect(result.data[0].freightAmount).toBe(2323);
+      expect(result.data[0].freightCurrency).toBe('CAD');
+      expect(result.data[0].truckCount).toBe(5);
+      expect(result.data[0].origin).toBe('Almaty');
+      expect(result.data[0].destination).toBe('Urumqi');
+    });
+
+    it('supports search filtering in findFreightConfirmationQueue', async () => {
+      mockEnquiryModel.findAndCountAll.mockResolvedValueOnce({
+        rows: [],
+        count: 0,
+      });
+
+      await service.findFreightConfirmationQueue(
+        { search: 'ENQ-000047', page: 1, limit: 10 },
+        1,
+      );
+
+      const queryArgs = mockEnquiryModel.findAndCountAll.mock.calls[0][0];
+      const andConditions = queryArgs.where[Op.and];
+      const searchGroup = andConditions.find(
+        (c: any) =>
+          Array.isArray(c[Op.or]) &&
+          c[Op.or].some((item: any) => 'enquiryNo' in item),
+      );
+      expect(searchGroup).toBeDefined();
+      expect(searchGroup[Op.or]).toEqual(
+        expect.arrayContaining([
+          { enquiryNo: { [Op.iLike]: '%ENQ-000047%' } },
+        ]),
+      );
+    });
+
+    it('reports unviewed freight confirmation status and clears it when marked viewed', async () => {
+      mockEnquiryModel.count.mockResolvedValueOnce(2);
+      const statusBefore = await service.getFreightConfirmationUnreadStatus(1);
+      expect(statusBefore).toEqual({ hasNew: true, unviewedCount: 2 });
+
+      const countWhere = mockEnquiryModel.count.mock.calls[0][0].where[Op.and];
+      expect(countWhere).toEqual(
+        expect.arrayContaining([
+          { companyId: 1 },
+          { status: 'CONFIRMED' },
+          { freightAmount: { [Op.ne]: null } },
+          { freightConfirmationViewed: false },
+        ]),
+      );
+
+      mockEnquiryModel.update.mockResolvedValueOnce([2]);
+      const marked = await service.markFreightConfirmationsViewed(1);
+      expect(marked).toEqual({ hasNew: false, markedCount: 2 });
+      expect(mockEnquiryModel.update).toHaveBeenCalledWith(
+        { freightConfirmationViewed: true },
+        expect.objectContaining({
+          where: {
+            [Op.and]: expect.arrayContaining([
+              { companyId: 1 },
+              { status: 'CONFIRMED' },
+              { freightAmount: { [Op.ne]: null } },
+              { freightConfirmationViewed: false },
+            ]),
+          },
+        }),
+      );
+
+      mockEnquiryModel.count.mockResolvedValueOnce(0);
+      const statusAfter = await service.getFreightConfirmationUnreadStatus(1);
+      expect(statusAfter).toEqual({ hasNew: false, unviewedCount: 0 });
     });
   });
 });

@@ -573,6 +573,259 @@ export class LogisticsService {
     };
   }
 
+  private buildFreightConfirmationBaseWhere(companyId: number = 1): any[] {
+    return [
+      { companyId },
+      { status: EnquiryStatus.CONFIRMED },
+      { freightAmount: { [Op.ne]: null } },
+      {
+        [Op.or]: [
+          {
+            shipmentType: 'FCL',
+            containerCount: { [Op.ne]: null },
+          },
+          {
+            shipmentType: 'TRUCK',
+            truckCount: { [Op.ne]: null },
+          },
+          {
+            shipmentType: 'WAGON',
+            wagonCount: { [Op.ne]: null },
+          },
+          {
+            shipmentType: { [Op.in]: ['TRUCK_WAGON', 'TRUCK + WAGON'] },
+            truckCount: { [Op.ne]: null },
+            wagonCount: { [Op.ne]: null },
+          },
+          {
+            shipmentType: 'VESSEL',
+            vesselCount: { [Op.ne]: null },
+          },
+          {
+            shipmentType: null,
+            [Op.or]: [
+              { containerCount: { [Op.ne]: null } },
+              { truckCount: { [Op.ne]: null } },
+              { wagonCount: { [Op.ne]: null } },
+              { vesselCount: { [Op.ne]: null } },
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
+  /**
+   * Returns whether any confirmed Freight Confirmation records have not been viewed yet.
+   */
+  async getFreightConfirmationUnreadStatus(companyId: number = 1) {
+    const unviewedCount = await this.enquiryModel.count({
+      where: {
+        [Op.and]: [
+          ...this.buildFreightConfirmationBaseWhere(companyId),
+          { freightConfirmationViewed: false },
+        ],
+      },
+    });
+    return {
+      hasNew: unviewedCount > 0,
+      unviewedCount,
+    };
+  }
+
+  /**
+   * Marks all confirmed Freight Confirmation records for the company as viewed.
+   */
+  async markFreightConfirmationsViewed(companyId: number = 1) {
+    const [markedCount] = await this.enquiryModel.update(
+      { freightConfirmationViewed: true },
+      {
+        where: {
+          [Op.and]: [
+            ...this.buildFreightConfirmationBaseWhere(companyId),
+            { freightConfirmationViewed: false },
+          ],
+        },
+      },
+    );
+    return {
+      hasNew: false,
+      markedCount: markedCount ?? 0,
+    };
+  }
+
+  /**
+   * Dedicated Freight Confirmation queue:
+   * returns confirmed enquiries that have saved Freight Amount and Shipment Unit counts.
+   */
+  async findFreightConfirmationQueue(
+    query: QueryLogisticsDto,
+    companyId: number = 1,
+  ) {
+    const { search, businessReference, page = 1, limit = 10 } = query;
+    const numericLimit = Number(limit) || 10;
+    const numericPage = Number(page) || 1;
+    const offset = (numericPage - 1) * numericLimit;
+
+    const whereConditions: any[] =
+      this.buildFreightConfirmationBaseWhere(companyId);
+
+    if (businessReference && businessReference.trim()) {
+      const transactionId =
+        (await resolveBusinessTransactionId(
+          businessReference.trim(),
+          companyId,
+        )) ?? -1;
+      whereConditions.push({
+        [Op.or]: [
+          { businessTransactionId: transactionId },
+          { '$logistics.business_transaction_id$': transactionId },
+        ],
+      });
+    }
+
+    if (search && search.trim()) {
+      const s = search.trim();
+      const searchCondition: any = {
+        [Op.or]: [
+          { enquiryNo: { [Op.iLike]: `%${s}%` } },
+          { '$partner.entity_name$': { [Op.iLike]: `%${s}%` } },
+          { '$product.name$': { [Op.iLike]: `%${s}%` } },
+          Sequelize.where(
+            Sequelize.col('businessTransaction.business_reference'),
+            { [Op.iLike]: `%${s}%` },
+          ),
+          {
+            '$logistics.purchaseContract.contract_number$': {
+              [Op.iLike]: `%${s}%`,
+            },
+          },
+        ],
+      };
+      if (isBusinessReferenceSearch(s)) {
+        const transactionId = await resolveBusinessTransactionId(s, companyId);
+        if (transactionId !== null) {
+          searchCondition[Op.or].push({
+            businessTransactionId: transactionId,
+          });
+          searchCondition[Op.or].push({
+            '$logistics.business_transaction_id$': transactionId,
+          });
+        }
+      }
+      whereConditions.push(searchCondition);
+    }
+
+    const { rows, count } = await this.enquiryModel.findAndCountAll({
+      where: { [Op.and]: whereConditions },
+      include: [
+        { model: Partner, as: 'partner', attributes: ['id', 'entityName'] },
+        { model: Product, as: 'product', attributes: ['id', 'name'] },
+        {
+          model: User,
+          as: 'creator',
+          attributes: ['id', 'name'],
+          required: false,
+        },
+        {
+          model: BusinessTransaction,
+          as: 'businessTransaction',
+          attributes: ['id', 'businessReference'],
+          required: false,
+        },
+        {
+          model: TransportDetail,
+          as: 'transportDetails',
+          required: false,
+        },
+        {
+          model: EnquiryDestination,
+          as: 'destinations',
+          attributes: ['destination'],
+          required: false,
+        },
+        {
+          model: Logistics,
+          as: 'logistics',
+          required: false,
+          include: [
+            {
+              model: this.sequelize.models.PurchaseContract,
+              as: 'purchaseContract',
+              required: false,
+              attributes: ['id', 'contractNumber'],
+            },
+          ],
+        },
+      ],
+      distinct: true,
+      subQuery: false,
+      limit: numericLimit,
+      offset,
+      order: [
+        ['updatedAt', 'DESC'],
+        ['createdAt', 'DESC'],
+      ],
+    });
+
+    const data = rows.map((row: any) => {
+      const plain: any =
+        typeof row.toJSON === 'function' ? row.toJSON() : { ...row };
+      const sortedRoutes = Array.isArray(plain.transportDetails)
+        ? [...plain.transportDetails].sort(
+            (a, b) => Number(a.sequence ?? 1) - Number(b.sequence ?? 1),
+          )
+        : [];
+      const firstRoute = sortedRoutes[0] || null;
+      const toNum = (v: unknown) =>
+        v !== null && v !== undefined && v !== '' ? Number(v) : null;
+
+      return {
+        ...plain,
+        id: plain.id,
+        queueRowId: `fc_${plain.id}`,
+        enquiryId: plain.id,
+        createdByName: plain.createdByName ?? plain.creator?.name ?? null,
+        businessReference:
+          plain.businessReference ??
+          plain.businessTransaction?.businessReference ??
+          null,
+        origin:
+          firstRoute?.origin ||
+          plain.originPort ||
+          plain.originCity ||
+          plain.originState ||
+          plain.originCountryId ||
+          null,
+        destination:
+          firstRoute?.destination ||
+          plain.destinationPort ||
+          plain.podPort ||
+          plain.destinationCity ||
+          plain.destinationState ||
+          plain.destinationCountry ||
+          null,
+        incoterm: firstRoute?.incoterm || null,
+        transportRoute: firstRoute,
+        freightAmount: toNum(plain.freightAmount),
+        freightCurrency: plain.freightCurrency || plain.bidCurrency || 'USD',
+        containerCount: toNum(plain.containerCount),
+        truckCount: toNum(plain.truckCount),
+        wagonCount: toNum(plain.wagonCount),
+        vesselCount: toNum(plain.vesselCount),
+        purchaseContract: plain.logistics?.purchaseContract || null,
+      };
+    });
+
+    return {
+      data,
+      total: count,
+      page: numericPage,
+      limit: numericLimit,
+      totalPages: Math.ceil(count / numericLimit) || 1,
+    };
+  }
+
   /**
    * Dedicated Purchase Contracts Queue for Transport Management (Backend Driven).
    * Returns ONLY Purchase Contract records, completely filtered and paginated on the database.

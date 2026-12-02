@@ -127,6 +127,30 @@ export class LogisticsController {
     return this.service.findQueue(query, companyId, req.user?.userId);
   }
 
+  @Get('freight-confirmations')
+  @RequirePermission('logistics:view')
+  async findFreightConfirmations(
+    @Query() query: QueryLogisticsDto,
+    @Req() req: any,
+  ) {
+    const companyId = req.user?.companyId;
+    return this.service.findFreightConfirmationQueue(query, companyId);
+  }
+
+  @Get('freight-confirmations/unread-status')
+  @RequirePermission('logistics:view')
+  async getFreightConfirmationsUnreadStatus(@Req() req: any) {
+    const companyId = req.user?.companyId;
+    return this.service.getFreightConfirmationUnreadStatus(companyId);
+  }
+
+  @Patch('freight-confirmations/mark-viewed')
+  @RequirePermission('logistics:view')
+  async markFreightConfirmationsViewed(@Req() req: any) {
+    const companyId = req.user?.companyId;
+    return this.service.markFreightConfirmationsViewed(companyId);
+  }
+
   @Post('enquiry/:enquiryId/hide')
   @RequirePermission('logistics:view')
   async hideEnquiryFromTransport(

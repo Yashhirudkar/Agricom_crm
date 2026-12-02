@@ -266,6 +266,9 @@ export class EnquiriesService {
     if (payload.bidCurrency) {
       payload.bidCurrency = payload.bidCurrency.trim().toUpperCase();
     }
+    if (payload.freightCurrency) {
+      payload.freightCurrency = payload.freightCurrency.trim().toUpperCase();
+    }
 
     if (
       payload.offer_amount !== undefined &&
@@ -893,6 +896,13 @@ export class EnquiriesService {
       originStationCode: row.originStationCode,
       destinationStationCode: row.destinationStationCode,
       bidCurrency: row.bidCurrency,
+      freightAmount:
+        row.freightAmount != null ? +row.freightAmount : null,
+      freightCurrency: row.freightCurrency ?? null,
+      containerCount: row.containerCount ?? null,
+      truckCount: row.truckCount ?? null,
+      wagonCount: row.wagonCount ?? null,
+      vesselCount: row.vesselCount ?? null,
       bidType: row.bidType || 'TARGET',
       note: row.note || null,
       transportDetails: (row.transportDetails && row.transportDetails.length > 0)
@@ -1087,6 +1097,18 @@ export class EnquiriesService {
     // Preserve partner turnover snapshot — already saved enquiries must never be altered automatically
     delete normalizedDto.partnerAnnualTurnover;
 
+    const effectiveStatus = normalizedDto.status || enquiry.status;
+    const hasUpdatedFreightConfirmation =
+      effectiveStatus === EnquiryStatus.CONFIRMED &&
+      normalizedDto.freightAmount != null &&
+      (normalizedDto.containerCount != null ||
+        normalizedDto.truckCount != null ||
+        normalizedDto.wagonCount != null ||
+        normalizedDto.vesselCount != null);
+    if (hasUpdatedFreightConfirmation) {
+      normalizedDto.freightConfirmationViewed = false;
+    }
+
     await this.sequelize.transaction(async (transaction) => {
       await enquiry.update(
         {
@@ -1126,6 +1148,13 @@ export class EnquiriesService {
     });
 
     const updatedEnquiry = await enquiry.reload({ include: INCLUDE_RELATIONS });
+
+    if (hasUpdatedFreightConfirmation) {
+      this.notificationsGateway?.server?.emit('freight-confirmation:updated', {
+        enquiryId: id,
+        companyId,
+      });
+    }
 
     // Synchronize logistics workspace routes with latest Transport Details
     await this.logisticsService

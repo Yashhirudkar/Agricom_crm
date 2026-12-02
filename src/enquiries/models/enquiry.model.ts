@@ -268,6 +268,35 @@ export class Enquiry extends BusinessReferenceEntity<Enquiry> {
   @Column({ field: 'freight_required', type: DataType.BOOLEAN })
   declare freightRequired: boolean;
 
+  @AllowNull(true)
+  @Column({ field: 'freight_amount', type: DataType.DECIMAL(15, 4) })
+  declare freightAmount: number | null;
+
+  @AllowNull(true)
+  @Column({ field: 'freight_currency', type: DataType.STRING(10) })
+  declare freightCurrency: string | null;
+
+  @AllowNull(true)
+  @Column({ field: 'container_count', type: DataType.INTEGER })
+  declare containerCount: number | null;
+
+  @AllowNull(true)
+  @Column({ field: 'truck_count', type: DataType.INTEGER })
+  declare truckCount: number | null;
+
+  @AllowNull(true)
+  @Column({ field: 'wagon_count', type: DataType.INTEGER })
+  declare wagonCount: number | null;
+
+  @AllowNull(true)
+  @Column({ field: 'vessel_count', type: DataType.INTEGER })
+  declare vesselCount: number | null;
+
+  @AllowNull(false)
+  @Default(false)
+  @Column({ field: 'freight_confirmation_viewed', type: DataType.BOOLEAN })
+  declare freightConfirmationViewed: boolean;
+
   @ForeignKey(() => User)
   @AllowNull(true)
   @Column({ field: 'created_by', type: DataType.INTEGER })

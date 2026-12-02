@@ -349,7 +349,16 @@ export class BusinessTransactionService {
     enquiryId: string,
     followUpStatus: string,
     userId?: number,
-    closureDetails?: { closureReason?: string; closureRemark?: string },
+    details?: {
+      closureReason?: string;
+      closureRemark?: string;
+      freightAmount?: number | null;
+      freightCurrency?: string | null;
+      containerCount?: number | null;
+      truckCount?: number | null;
+      wagonCount?: number | null;
+      vesselCount?: number | null;
+    },
   ): Promise<void> {
     const newStatus =
       followUpStatus === 'Waiting Response'
@@ -368,8 +377,8 @@ export class BusinessTransactionService {
       if (!enquiry) return;
       const updatePayload: any = { status: newStatus };
       if (newStatus === 'CLOSED') {
-        updatePayload.closureReason = closureDetails?.closureReason || null;
-        updatePayload.closureRemark = closureDetails?.closureRemark || null;
+        updatePayload.closureReason = details?.closureReason || null;
+        updatePayload.closureRemark = details?.closureRemark || null;
         updatePayload.closedBy = userId || null;
         updatePayload.closedAt = new Date();
       } else {
@@ -378,6 +387,94 @@ export class BusinessTransactionService {
         updatePayload.closedBy = null;
         updatePayload.closedAt = null;
       }
+
+      if (newStatus === 'CONFIRMED' && details) {
+        const hasFreightInput =
+          details.freightAmount !== undefined ||
+          details.freightCurrency !== undefined ||
+          details.containerCount !== undefined ||
+          details.truckCount !== undefined ||
+          details.wagonCount !== undefined ||
+          details.vesselCount !== undefined;
+
+        if (hasFreightInput) {
+          if (details.freightAmount !== undefined) {
+            updatePayload.freightAmount =
+              details.freightAmount != null
+                ? Number(details.freightAmount)
+                : null;
+          }
+          if (updatePayload.freightAmount != null) {
+            updatePayload.freightConfirmationViewed = false;
+          }
+
+          const enquiryPlain = enquiry.get({ plain: true }) as Record<
+            string,
+            any
+          >;
+          updatePayload.freightCurrency = String(
+            enquiryPlain.bidCurrency || details.freightCurrency || 'USD',
+          )
+            .trim()
+            .toUpperCase();
+
+          const normalizedShipmentType = String(
+            enquiryPlain.shipmentType || '',
+          )
+            .trim()
+            .toUpperCase()
+            .replace(/\s*\+\s*/g, '_');
+
+          const toNullableInt = (val: unknown): number | null => {
+            if (val === undefined || val === null || val === '') return null;
+            const parsed = Number(val);
+            return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+          };
+
+          const shipmentCountMap: Record<
+            string,
+            Array<
+              ['containerCount' | 'truckCount' | 'wagonCount' | 'vesselCount', unknown]
+            >
+          > = {
+            FCL: [['containerCount', details.containerCount]],
+            TRUCK: [['truckCount', details.truckCount]],
+            WAGON: [['wagonCount', details.wagonCount]],
+            TRUCK_WAGON: [
+              ['truckCount', details.truckCount],
+              ['wagonCount', details.wagonCount],
+            ],
+            VESSEL: [['vesselCount', details.vesselCount]],
+          };
+
+          const mappedFields = shipmentCountMap[normalizedShipmentType];
+          if (mappedFields) {
+            updatePayload.containerCount = null;
+            updatePayload.truckCount = null;
+            updatePayload.wagonCount = null;
+            updatePayload.vesselCount = null;
+            for (const [field, value] of mappedFields) {
+              updatePayload[field] = toNullableInt(value);
+            }
+          } else {
+            if (details.containerCount !== undefined) {
+              updatePayload.containerCount = toNullableInt(
+                details.containerCount,
+              );
+            }
+            if (details.truckCount !== undefined) {
+              updatePayload.truckCount = toNullableInt(details.truckCount);
+            }
+            if (details.wagonCount !== undefined) {
+              updatePayload.wagonCount = toNullableInt(details.wagonCount);
+            }
+            if (details.vesselCount !== undefined) {
+              updatePayload.vesselCount = toNullableInt(details.vesselCount);
+            }
+          }
+        }
+      }
+
       await enquiry.update(updatePayload, { transaction });
       if (newStatus === 'CONFIRMED') {
         await this.ensureForEnquiry(enquiryId, userId, transaction);
