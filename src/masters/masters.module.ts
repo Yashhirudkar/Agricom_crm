@@ -78,6 +78,9 @@ import { PortService } from './port/port.service';
 import { ShippingLine } from './shipping-line/shipping-line.model';
 import { ShippingLineController } from './shipping-line/shipping-line.controller';
 import { ShippingLineService } from './shipping-line/shipping-line.service';
+import { DestinationLocation } from './country/destination-location.model';
+import { RailwayStation } from './country/railway-station.model';
+import { ContractTransportLocation } from './country/contract-transport-location.model';
 
 @Module({
   imports: [
@@ -110,6 +113,9 @@ import { ShippingLineService } from './shipping-line/shipping-line.service';
 
       // Port & Shipping Line Masters
       Country,
+      DestinationLocation,
+      RailwayStation,
+      ContractTransportLocation,
       Port,
       ShippingLine,
       PortShippingLine,
@@ -173,7 +179,13 @@ import { ShippingLineService } from './shipping-line/shipping-line.service';
     PortService,
     ShippingLineService,
   ],
-  exports: [CountryService, PortService, ShippingLineService, FreightRuleEngineService, ShipmentTypeService],
+  exports: [
+    CountryService,
+    PortService,
+    ShippingLineService,
+    FreightRuleEngineService,
+    ShipmentTypeService,
+  ],
 })
 export class MastersModule {}
 // Dynamic master tables synced and verified successfully

@@ -207,6 +207,10 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
   declare originLocationName: string;
 
   @AllowNull(true)
+  @Column({ field: 'origin_station_code', type: DataType.STRING(30) })
+  declare originStationCode: string;
+
+  @AllowNull(true)
   @Column({ field: 'destination_location_name', type: DataType.STRING(255) })
   declare destinationLocationName: string;
 

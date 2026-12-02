@@ -281,6 +281,10 @@ export class CreateSalesContractDto {
 
   @IsOptional()
   @IsString()
+  originStationCode?: string;
+
+  @IsOptional()
+  @IsString()
   destinationLocationName?: string;
 
   @IsOptional()

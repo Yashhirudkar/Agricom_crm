@@ -99,6 +99,9 @@ import * as phase107 from './phase-107-broker-signature-option';
 import * as phase108 from './phase-108-add-city-to-ports';
 import * as phase109 from './phase-109-make-dnb-report-fields-nullable';
 import * as phase110 from './phase-110-add-extracted-data-to-dnb-reports';
+import * as phase111 from './phase-111-enquiry-destination-locations';
+import * as phase112 from './phase-112-railway-stations';
+import * as phase113 from './phase-113-contract-transport-locations';
 
 export interface MigrationPhase {
   phase: string;
@@ -213,4 +216,7 @@ export const ALL_PHASES: MigrationPhase[] = [
   phase108,
   phase109,
   phase110,
+  phase111,
+  phase112,
+  phase113,
 ];
