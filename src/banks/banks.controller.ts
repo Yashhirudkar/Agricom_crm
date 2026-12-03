@@ -114,3 +114,22 @@ export class BanksController {
     return this.banksService.removeNostro(id);
   }
 }
+
+@UseGuards(JwtAuthGuard)
+@Controller('domestic-banks')
+export class DomesticBanksController {
+  constructor(private readonly banksService: BanksService) {}
+
+  @Get()
+  async findActiveByCompany(@Query() query: QueryDomesticBankDto) {
+    const companyId = query.company_id || query.companyId;
+    if (!companyId) {
+      return { rows: [], count: 0 };
+    }
+    return this.banksService.findAllDomestic({
+      ...query,
+      companyId,
+      status: query.status || 'Active',
+    });
+  }
+}

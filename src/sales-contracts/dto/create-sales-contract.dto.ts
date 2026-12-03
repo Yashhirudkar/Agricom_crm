@@ -13,7 +13,7 @@ import {
   IsObject,
   IsIn,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import { TransportDetailDto } from '../../enquiries/dto/transport-detail.dto';
 
 export class CreateSalesContractItemDto {
@@ -347,6 +347,15 @@ export class CreateSalesContractDto {
   @IsOptional()
   @IsObject()
   printOverrides?: any;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === '' || value === null || value === undefined
+      ? null
+      : Number(value),
+  )
+  @IsInt()
+  domesticBankId?: number | null;
 
   @IsOptional()
   @IsObject()

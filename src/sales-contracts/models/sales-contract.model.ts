@@ -30,6 +30,7 @@ import { TransportDetail } from '../../enquiries/models/transport-detail.model';
 // Forward import to avoid circular dependency issues at runtime
 import { PurchaseContract } from '../../purchase-contracts/models/purchase-contract.model';
 import { BusinessTransaction } from '../../system/models/business-transaction.model';
+import { DomesticBank } from '../../banks/models/domestic-bank.model';
 
 export interface SalesContractBankDetailsSnapshot {
   key?: string;
@@ -331,6 +332,17 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
   @AllowNull(true)
   @Column({ field: 'print_overrides', type: DataType.JSONB })
   declare printOverrides: any;
+
+  @ForeignKey(() => DomesticBank)
+  @AllowNull(true)
+  @Column({ field: 'domestic_bank_id', type: DataType.INTEGER })
+  declare domesticBankId: number | null;
+
+  @BelongsTo(() => DomesticBank, {
+    foreignKey: 'domesticBankId',
+    as: 'domesticBank',
+  })
+  declare domesticBank: DomesticBank;
 
   @AllowNull(true)
   @Column({ field: 'bank_details', type: DataType.JSONB })

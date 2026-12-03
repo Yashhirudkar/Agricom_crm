@@ -9,6 +9,7 @@ import { Product } from '../masters/product/product.model';
 import { BagType } from '../masters/bag-specs/models/bag-type.model';
 import { PackingType } from '../masters/bag-specs/models/packing-type.model';
 import { Enquiry } from '../enquiries/models/enquiry.model';
+import { DomesticBank } from '../banks/models/domestic-bank.model';
 
 describe('SalesContractService - Rail Freight / Wagon divisibility exception', () => {
   let service: SalesContractService;
@@ -356,5 +357,157 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     const updateArg = mockExistingContract.update.mock.calls[0][0];
     expect(updateArg.exportCommercialCode).toBeUndefined();
     expect(updateArg.remarks).toBe('Updated remarks');
+  });
+
+  describe('ID-based Seller -> Company -> Domestic Bank validation', () => {
+    it('create() stores domesticBankId when bank.companyId matches seller.linkedCompanyId', async () => {
+      jest.spyOn(Partner, 'findOne').mockResolvedValue({
+        id: 431,
+        entityName: 'AGRICOM IMPEX',
+        linkedCompanyId: 2,
+      } as any);
+      jest.spyOn(DomesticBank, 'findOne').mockResolvedValue({
+        id: 6,
+        companyId: 2,
+        bankName: 'DBS BANK INDIA LTD',
+        accountNumber: '123456',
+        swiftCode: 'DBSSINBBXXX',
+        bankAddress: 'Nagpur',
+        currency: 'INR',
+        status: 'Active',
+      } as any);
+
+      const dto = {
+        ...baseDto('sea', 88, 22, [
+          { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+        ]),
+        sellerId: 431,
+        domesticBankId: 6,
+        bankDetails: { selectedDomesticBankId: 6, bankName: 'DBS BANK INDIA LTD' },
+      };
+
+      const created = await service.create(dto, { companyId: 1, userId: 1 });
+      expect(created.domesticBankId).toBe(6);
+      expect(created.bankDetails?.selectedDomesticBankId).toBe(6);
+    });
+
+    it('create() rejects domesticBankId belonging to another company', async () => {
+      jest.spyOn(Partner, 'findOne').mockResolvedValue({
+        id: 431,
+        entityName: 'AGRICOM IMPEX',
+        linkedCompanyId: 2,
+      } as any);
+      jest.spyOn(DomesticBank, 'findOne').mockResolvedValue({
+        id: 4,
+        companyId: 1,
+        bankName: 'DBS BANK INDIA LIMITED',
+        status: 'Active',
+      } as any);
+
+      const dto = {
+        ...baseDto('sea', 88, 22, [
+          { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+        ]),
+        sellerId: 431,
+        domesticBankId: 4,
+      };
+
+      await expect(service.create(dto, { companyId: 1, userId: 1 })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('create() rejects inactive domestic bank', async () => {
+      jest.spyOn(Partner, 'findOne').mockResolvedValue({
+        id: 431,
+        entityName: 'AGRICOM IMPEX',
+        linkedCompanyId: 2,
+      } as any);
+      jest.spyOn(DomesticBank, 'findOne').mockResolvedValue({
+        id: 6,
+        companyId: 2,
+        bankName: 'DBS BANK INDIA LTD',
+        status: 'Inactive',
+      } as any);
+
+      const dto = {
+        ...baseDto('sea', 88, 22, [
+          { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+        ]),
+        sellerId: 431,
+        domesticBankId: 6,
+      };
+
+      await expect(service.create(dto, { companyId: 1, userId: 1 })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('update() rejects changing seller when existing domesticBankId belongs to old seller company', async () => {
+      const mockExistingContract: any = {
+        id: 101,
+        companyId: 1,
+        sellerId: 431,
+        domesticBankId: 6,
+        contractNumber: 'AA.12627',
+        totalQuantity: 88,
+        totalAmount: 44000,
+        status: 'Draft',
+        printOverrides: {},
+        update: jest.fn().mockResolvedValue(true),
+      };
+      jest.spyOn(service, 'findOne').mockResolvedValue(mockExistingContract);
+      jest.spyOn(Partner, 'findOne').mockResolvedValue({
+        id: 4590,
+        entityName: 'AGRICOM IMPEX PVT LTD',
+        linkedCompanyId: 1,
+      } as any);
+      jest.spyOn(DomesticBank, 'findOne').mockResolvedValue({
+        id: 6,
+        companyId: 2,
+        bankName: 'DBS BANK INDIA LTD',
+        status: 'Active',
+      } as any);
+
+      await expect(
+        service.update(
+          101,
+          { sellerId: 4590 } as any,
+          { companyId: 1, userId: 1 },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('update() allows clearing domesticBankId to null when seller changes', async () => {
+      const mockExistingContract: any = {
+        id: 101,
+        companyId: 1,
+        sellerId: 431,
+        domesticBankId: 6,
+        contractNumber: 'AA.12627',
+        totalQuantity: 88,
+        totalAmount: 44000,
+        status: 'Draft',
+        printOverrides: {},
+        update: jest.fn().mockResolvedValue(true),
+      };
+      jest.spyOn(service, 'findOne').mockResolvedValue(mockExistingContract);
+      jest.spyOn(Partner, 'findOne').mockResolvedValue({
+        id: 4590,
+        entityName: 'AGRICOM IMPEX PVT LTD',
+        linkedCompanyId: 1,
+      } as any);
+
+      await service.update(
+        101,
+        { sellerId: 4590, domesticBankId: null, bankDetails: null } as any,
+        { companyId: 1, userId: 1 },
+      );
+
+      expect(mockExistingContract.update).toHaveBeenCalledWith(
+        expect.objectContaining({ sellerId: 4590, domesticBankId: null, bankDetails: null }),
+        expect.anything(),
+      );
+    });
   });
 });

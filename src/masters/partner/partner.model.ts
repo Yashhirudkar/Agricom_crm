@@ -43,6 +43,17 @@ export class Partner extends Model<Partner> {
   @BelongsTo(() => Company)
   declare company: Company;
 
+  @ForeignKey(() => Company)
+  @AllowNull(true)
+  @Column({ field: 'linked_company_id', type: DataType.INTEGER })
+  declare linkedCompanyId: number | null;
+
+  @BelongsTo(() => Company, {
+    foreignKey: 'linkedCompanyId',
+    as: 'linkedCompany',
+  })
+  declare linkedCompany: Company;
+
   @PrimaryKey
   @AutoIncrement
   @Column({ type: DataType.INTEGER })

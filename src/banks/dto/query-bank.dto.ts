@@ -6,6 +6,10 @@ export class QueryDomesticBankDto {
   companyId?: string;
 
   @IsOptional()
+  @IsNumberString()
+  company_id?: string;
+
+  @IsOptional()
   @IsString()
   search?: string;
 

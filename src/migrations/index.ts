@@ -33,6 +33,7 @@ import * as phase32 from './phase-32-one-time-completed-edit';
 import * as phase33 from './phase-33-shipment-cargo-lifecycle';
 import * as phase34 from './phase-34-enquiry-confirm-freight';
 import * as phase35 from './phase-35-freight-confirmation-viewed';
+import * as phase36 from './phase-36-seller-company-domestic-bank-links';
 
 export interface MigrationPhase {
   phase: string;
@@ -81,4 +82,5 @@ export const ALL_PHASES: MigrationPhase[] = [
   phase33,
   phase34,
   phase35,
+  phase36,
 ];

@@ -220,6 +220,15 @@ export class CreatePartnerDto {
   annualTurnover?: number | null;
 
   @IsOptional()
+  @Transform(({ value }) =>
+    value === '' || value === null || value === undefined
+      ? null
+      : Number(value),
+  )
+  @IsInt()
+  linkedCompanyId?: number | null;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 

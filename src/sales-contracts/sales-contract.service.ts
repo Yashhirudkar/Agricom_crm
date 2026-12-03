@@ -61,6 +61,9 @@ import {
   buildContractPrefix,
 } from './utils/contract-number.util';
 import { NotificationsGateway } from '../notifications/gateways/notifications.gateway';
+import { DomesticBank } from '../banks/models/domestic-bank.model';
+import { NostroBank } from '../banks/models/nostro-bank.model';
+import { Company } from '../companies/models/company.model';
 
 @Injectable()
 export class SalesContractService implements OnModuleInit {
@@ -227,6 +230,142 @@ export class SalesContractService implements OnModuleInit {
     }
   }
 
+  private extractRequestedDomesticBankId(
+    domesticBankId?: number | null,
+    bankDetails?: Record<string, unknown> | null,
+  ): number | null | undefined {
+    if (domesticBankId !== undefined) {
+      return domesticBankId;
+    }
+    if (bankDetails === null) {
+      return null;
+    }
+    if (bankDetails && typeof bankDetails === 'object') {
+      const candidate =
+        (bankDetails as any).selectedDomesticBankId ??
+        (bankDetails as any).domesticBank?.id;
+      if (candidate !== undefined && candidate !== null && candidate !== '') {
+        return Number(candidate);
+      }
+      return null;
+    }
+    return undefined;
+  }
+
+  private async resolveAndValidateDomesticBank(opts: {
+    sellerId?: number | null;
+    domesticBankId?: number | null;
+    bankDetails?: Record<string, unknown> | null;
+    fallbackDomesticBankId?: number | null;
+    sellerChanged?: boolean;
+  }): Promise<{
+    domesticBankId: number | null | undefined;
+    bankDetails: Record<string, unknown> | null | undefined;
+  }> {
+    const requestedBankId = this.extractRequestedDomesticBankId(
+      opts.domesticBankId,
+      opts.bankDetails,
+    );
+
+    // If neither domesticBankId nor bankDetails was provided in update(), only
+    // re-validate the existing domesticBankId if the seller changed.
+    if (requestedBankId === undefined) {
+      if (opts.sellerChanged && opts.fallbackDomesticBankId) {
+        const existingBank = await DomesticBank.findOne({
+          where: { id: opts.fallbackDomesticBankId },
+        });
+        const newSeller = opts.sellerId
+          ? await Partner.findOne({ where: { id: opts.sellerId } })
+          : null;
+        if (
+          !existingBank ||
+          !newSeller?.linkedCompanyId ||
+          Number(existingBank.companyId) !== Number(newSeller.linkedCompanyId)
+        ) {
+          throw new BadRequestException(
+            "Selected domestic bank does not belong to the newly selected seller's company. Please clear or select a valid bank.",
+          );
+        }
+      }
+      return {
+        domesticBankId: undefined,
+        bankDetails: undefined,
+      };
+    }
+
+    if (requestedBankId === null) {
+      return {
+        domesticBankId: null,
+        bankDetails: opts.bankDetails === undefined ? null : opts.bankDetails,
+      };
+    }
+
+    const bankId = Number(requestedBankId);
+    if (!Number.isInteger(bankId) || bankId <= 0) {
+      throw new BadRequestException('Invalid domestic bank ID.');
+    }
+
+    const bank = await DomesticBank.findOne({ where: { id: bankId } });
+    if (!bank) {
+      throw new BadRequestException('Selected domestic bank not found.');
+    }
+    if (bank.status !== 'Active') {
+      throw new BadRequestException('Selected domestic bank is not active.');
+    }
+
+    if (!opts.sellerId) {
+      throw new BadRequestException(
+        'Seller is required when selecting a domestic bank.',
+      );
+    }
+
+    const seller = await Partner.findOne({ where: { id: opts.sellerId } });
+    if (!seller) {
+      throw new BadRequestException('Selected seller not found.');
+    }
+    if (!seller.linkedCompanyId) {
+      throw new BadRequestException(
+        'Selected seller is not linked to any company in Bank Management.',
+      );
+    }
+    if (Number(bank.companyId) !== Number(seller.linkedCompanyId)) {
+      throw new BadRequestException(
+        "Selected domestic bank does not belong to the selected seller's company.",
+      );
+    }
+
+    const existingSnapshot =
+      opts.bankDetails && typeof opts.bankDetails === 'object'
+        ? { ...opts.bankDetails }
+        : {};
+    const syncedBankDetails: Record<string, unknown> = {
+      ...existingSnapshot,
+      selectedDomesticBankId: bank.id,
+      bankName: bank.bankName,
+      accountNumber: bank.accountNumber,
+      swiftCode: bank.swiftCode,
+      branch: bank.bankAddress,
+      domesticBankName: bank.bankName,
+      domesticAccountNumber: bank.accountNumber,
+      domesticSwiftCode: bank.swiftCode,
+      domesticBankAddress: bank.bankAddress,
+      domesticBank: {
+        ...((existingSnapshot as any).domesticBank || {}),
+        id: bank.id,
+        bankName: bank.bankName,
+        accountNumber: bank.accountNumber,
+        swiftCode: bank.swiftCode,
+        bankAddress: bank.bankAddress,
+        currency: bank.currency || 'INR',
+      },
+    };
+
+    return {
+      domesticBankId: bank.id,
+      bankDetails: syncedBankDetails,
+    };
+  }
+
   async create(dto: CreateSalesContractDto, user: any): Promise<SalesContract> {
     const companyId: number = user?.companyId;
 
@@ -296,6 +435,12 @@ export class SalesContractService implements OnModuleInit {
     }
 
     await this.validateForeignKeys(companyId, dto);
+
+    const validatedBank = await this.resolveAndValidateDomesticBank({
+      sellerId: dto.sellerId,
+      domesticBankId: dto.domesticBankId,
+      bankDetails: dto.bankDetails,
+    });
 
     const createdContract = await this.sequelize.transaction(async (t) => {
       // ── Step 3: Auto-generate contract number inside the transaction ───────
@@ -376,6 +521,12 @@ export class SalesContractService implements OnModuleInit {
       const contract = await this.model.create(
         {
           ...dto,
+          ...(validatedBank.domesticBankId !== undefined
+            ? { domesticBankId: validatedBank.domesticBankId }
+            : {}),
+          ...(validatedBank.bankDetails !== undefined
+            ? { bankDetails: validatedBank.bankDetails }
+            : {}),
           destinationLocationName: resolvedDestinationLocationName,
           contractNumber: resolvedContractNumber,
           exportCommercialCode: resolvedExportCommercialCode,
@@ -781,6 +932,15 @@ export class SalesContractService implements OnModuleInit {
         { model: Partner, as: 'seller' },
         { model: Partner, as: 'broker' },
         {
+          model: DomesticBank,
+          as: 'domesticBank',
+          required: false,
+          include: [
+            { model: Company, attributes: ['id', 'name', 'legalName'] },
+            { model: NostroBank, as: 'nostroAccounts', required: false },
+          ],
+        },
+        {
           model: Enquiry,
           as: 'enquiry',
           include: [
@@ -835,6 +995,33 @@ export class SalesContractService implements OnModuleInit {
       if ((item as any).enquiry.broker) {
         (item as any).setDataValue('broker', (item as any).enquiry.broker);
       }
+    }
+
+    if ((item as any).domesticBank) {
+      const dbBank: DomesticBank = (item as any).domesticBank;
+      const prevDetails = (item.bankDetails || {}) as Record<string, any>;
+      const syncedDetails = {
+        ...prevDetails,
+        selectedDomesticBankId: dbBank.id,
+        bankName: dbBank.bankName,
+        accountNumber: dbBank.accountNumber,
+        swiftCode: dbBank.swiftCode,
+        branch: dbBank.bankAddress,
+        domesticBankName: dbBank.bankName,
+        domesticAccountNumber: dbBank.accountNumber,
+        domesticSwiftCode: dbBank.swiftCode,
+        domesticBankAddress: dbBank.bankAddress,
+        domesticBank: {
+          ...(prevDetails.domesticBank || {}),
+          id: dbBank.id,
+          bankName: dbBank.bankName,
+          accountNumber: dbBank.accountNumber,
+          swiftCode: dbBank.swiftCode,
+          bankAddress: dbBank.bankAddress,
+          currency: dbBank.currency || 'INR',
+        },
+      };
+      (item as any).setDataValue('bankDetails', syncedDetails);
     }
 
     // Ensure items have quality resolved from printOverrides if not already present
@@ -947,6 +1134,19 @@ export class SalesContractService implements OnModuleInit {
 
     await this.validateForeignKeys(user?.companyId, dto);
 
+    const effectiveSellerId =
+      dto.sellerId !== undefined ? dto.sellerId : contract.sellerId;
+    const sellerChanged =
+      dto.sellerId !== undefined &&
+      Number(dto.sellerId || 0) !== Number(contract.sellerId || 0);
+    const validatedBank = await this.resolveAndValidateDomesticBank({
+      sellerId: effectiveSellerId,
+      domesticBankId: dto.domesticBankId,
+      bankDetails: dto.bankDetails,
+      fallbackDomesticBankId: contract.domesticBankId,
+      sellerChanged,
+    });
+
     await this.sequelize.transaction(async (t) => {
       if (dto.status === 'Active' && (dto.enquiryId ?? contract.enquiryId)) {
         await this.businessTransactionService.ensureForSalesContract(
@@ -1043,6 +1243,12 @@ export class SalesContractService implements OnModuleInit {
 
       const updateData: any = {
         ...dto,
+        ...(validatedBank.domesticBankId !== undefined
+          ? { domesticBankId: validatedBank.domesticBankId }
+          : {}),
+        ...(validatedBank.bankDetails !== undefined
+          ? { bankDetails: validatedBank.bankDetails }
+          : {}),
         ...(destLocName !== undefined
           ? { destinationLocationName: destLocName }
           : {}),

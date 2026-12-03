@@ -363,7 +363,12 @@ export class PartnerService {
     includeContacts?: boolean;
     companyId?: number;
   }): Promise<{
-    data: { id: number; entityName: string; contacts?: any[] }[];
+    data: {
+      id: number;
+      entityName: string;
+      linkedCompanyId?: number | null;
+      contacts?: any[];
+    }[];
     total: number;
     page: number;
     totalPages: number;
@@ -450,7 +455,7 @@ export class PartnerService {
 
     const { rows, count } = await this.partnerModel.findAndCountAll({
       where,
-      attributes: ['id', 'entityName', 'annualTurnover'],
+      attributes: ['id', 'entityName', 'annualTurnover', 'linkedCompanyId'],
       order: [['entityName', 'ASC']],
       limit,
       offset,
@@ -464,6 +469,7 @@ export class PartnerService {
         entityName: r.entityName,
         annualTurnover:
           r.annualTurnover != null ? Number(r.annualTurnover) : null,
+        linkedCompanyId: r.linkedCompanyId ?? null,
         ...(params.includeContacts && { contacts: r.contacts || [] }),
       })),
       total: count,

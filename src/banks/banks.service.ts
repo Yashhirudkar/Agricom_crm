@@ -54,8 +54,9 @@ export class BanksService {
   async findAllDomestic(query: QueryDomesticBankDto): Promise<{ rows: DomesticBank[]; count: number }> {
     const where: any = {};
 
-    if (query.companyId) {
-      where.companyId = Number(query.companyId);
+    const effectiveCompanyId = query.companyId || query.company_id;
+    if (effectiveCompanyId) {
+      where.companyId = Number(effectiveCompanyId);
     }
     if (query.currency) {
       where.currency = query.currency.toUpperCase().trim();
