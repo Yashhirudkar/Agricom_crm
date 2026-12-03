@@ -19,8 +19,8 @@ describe('DomesticBanksController & BanksService (ID-based company filter)', () 
   it('GET /domestic-banks?company_id=2 queries active domestic banks for companyId=2', async () => {
     const expected = {
       rows: [
-        { id: 5, companyId: 2, bankName: 'ICICI BANK LTD', status: 'Active' },
-        { id: 6, companyId: 2, bankName: 'DBS BANK INDIA LTD', status: 'Active' },
+        { id: 5, companyId: 2, bankName: 'ICICI BANK LTD', accountNumber: '624205012998', status: 'Active' },
+        { id: 6, companyId: 2, bankName: 'DBS BANK INDIA LTD', accountNumber: '000887121000025878', status: 'Active' },
       ],
       count: 2,
     };
@@ -47,6 +47,7 @@ describe('DomesticBanksController & BanksService (ID-based company filter)', () 
             id: 6,
             companyId: 2,
             bankName: 'DBS BANK INDIA LTD',
+            accountNumber: '000887121000025878',
             status: 'Active',
             nostroAccounts: [],
             currencyAccounts: [],
@@ -71,5 +72,6 @@ describe('DomesticBanksController & BanksService (ID-based company filter)', () 
     );
     expect(res.count).toBe(1);
     expect(res.rows[0].id).toBe(6);
+    expect(res.rows[0].accountNumber).toBe('000887121000025878');
   });
 });
