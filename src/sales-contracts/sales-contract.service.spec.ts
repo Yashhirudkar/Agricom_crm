@@ -132,34 +132,36 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     },
   );
 
-  it('create() auto-distributes remainder when Rail Freight / Wagon shipments need distribution', async () => {
-    const dto = baseDto('rail', 90, 22, [
-      { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 10, noOfContainers: 1 },
-      { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 10, noOfContainers: 1 },
-      { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 10, noOfContainers: 1 },
-      { shipmentNo: 4, shipmentDate: '2026-11-26', quantity: 10, noOfContainers: 1 },
-      { shipmentNo: 5, shipmentDate: '2026-11-26', quantity: 10, noOfContainers: 1 },
+  it('create() validates Sum(Shipment Quantities) == Product Quantity and rejects 75.99 vs 76.00', async () => {
+    const dto = baseDto('sea', 76, 25.33, [
+      { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+      { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+      { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
     ]);
 
-    await service.create(dto, { companyId: 1, userId: 1 });
-    const createdShipments = mockShipmentModel.bulkCreate.mock.calls[0][0];
-    expect(createdShipments.map((s: any) => s.quantity)).toEqual([22, 22, 22, 22, 2]);
+    await expect(service.create(dto, { companyId: 1, userId: 1 })).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
   it.each(['sea', 'road', 'bulk', 'air'])(
-    'create() still rejects non-multiple quantity (90 vs 22) for %s mode',
+    'create() accepts non-multiple quantity (76 vs 25.333 -> 25.33) for %s mode when Sum(shipments) == 76.00',
     async (mode) => {
-      const dto = baseDto(mode, 90, 22, [
-        { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 90, noOfContainers: 1 },
+      const dto = baseDto(mode, 76, 25.333, [
+        { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+        { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+        { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.34, noOfContainers: 1 },
       ]);
 
-      await expect(service.create(dto, { companyId: 1, userId: 1 })).rejects.toThrow(
-        BadRequestException,
-      );
+      await service.create(dto, { companyId: 1, userId: 1 });
+      const createdItems = mockItemModel.bulkCreate.mock.calls[0][0];
+      expect(createdItems[0].qtyPerCount).toBe(25.33);
+      const createdShipments = mockShipmentModel.bulkCreate.mock.calls[0][0];
+      expect(createdShipments.map((s: any) => s.quantity)).toEqual([25.33, 25.33, 25.34]);
     },
   );
 
-  it('update() allows non-multiple items for existing Rail Freight contract even if mode is omitted from dto', async () => {
+  it('update() allows non-multiple items across transport modes when shipment sum matches', async () => {
     const mockExistingContract: any = {
       id: 101,
       companyId: 1,
@@ -179,17 +181,24 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
       service.update(
         101,
         {
+          originTransportMode: 'sea',
+          destinationTransportMode: 'sea',
           items: [
             {
               productId: 1,
               bagTypeId: 1,
               packingTypeId: 1,
               quality: 'Standard',
-              qtyPerCount: 22,
-              quantity: 90,
+              qtyPerCount: 25.333,
+              quantity: 76,
               unitPrice: 500,
-              amount: 45000,
+              amount: 38000,
             },
+          ],
+          shipments: [
+            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.34, noOfContainers: 1 },
           ],
         } as any,
         { companyId: 1, userId: 1 },
@@ -197,16 +206,16 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     ).resolves.toBe(mockExistingContract);
   });
 
-  it('update() rejects non-multiple items when mode changes from rail to sea', async () => {
+  it('update() rejects mismatched shipment sum (75.99 vs 76.00)', async () => {
     const mockExistingContract: any = {
       id: 101,
       companyId: 1,
-      contractNumber: 'SC-RAIL-001',
-      originTransportMode: 'rail',
-      destinationTransportMode: 'rail',
+      contractNumber: 'SC-001',
+      originTransportMode: 'sea',
+      destinationTransportMode: 'sea',
       transportMode: 'sea',
-      totalQuantity: 90,
-      totalAmount: 45000,
+      totalQuantity: 76,
+      totalAmount: 38000,
       status: 'Draft',
       printOverrides: {},
       update: jest.fn().mockResolvedValue(true),
@@ -217,19 +226,22 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
       service.update(
         101,
         {
-          originTransportMode: 'sea',
-          destinationTransportMode: 'sea',
           items: [
             {
               productId: 1,
               bagTypeId: 1,
               packingTypeId: 1,
               quality: 'Standard',
-              qtyPerCount: 22,
-              quantity: 90,
+              qtyPerCount: 25.33,
+              quantity: 76,
               unitPrice: 500,
-              amount: 45000,
+              amount: 38000,
             },
+          ],
+          shipments: [
+            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
           ],
         } as any,
         { companyId: 1, userId: 1 },

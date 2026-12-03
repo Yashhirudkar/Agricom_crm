@@ -41,14 +41,10 @@ import {
 } from './dto/update-sales-contract.dto';
 import { QuerySalesContractDto } from './dto/query-sales-contract.dto';
 import { generateShipmentReference } from './utils/shipment-reference.util';
+import { getContractItemQuantityDescription } from './utils/quantity-description.util';
 import {
-  generateQuantityDescription,
-  getContractItemQuantityDescription,
-  getContractTransportMode,
-} from './utils/quantity-description.util';
-import {
-  distributeShipmentQuantities,
-  isDivisible,
+  fromCentiUnits,
+  toCentiUnits,
 } from './utils/shipment-distribution.util';
 import { BusinessTransactionService } from '../system/services/business-transaction.service';
 import {
@@ -327,30 +323,22 @@ export class SalesContractService implements OnModuleInit {
         }
       }
 
-      // Enforce Data Integrity: Recalculate Totals
-      const isRailFreight = getContractTransportMode(dto) === 'RAIL';
-      let calculatedTotalQty = 0;
+      // Enforce Data Integrity: Recalculate Totals using consistent 2-decimal precision
+      let calculatedTotalCents = 0;
       let calculatedTotalAmt = 0;
       if (dto.items && dto.items.length > 0) {
         dto.items.forEach((item) => {
-          if (isRailFreight) {
-            // Skip exact multiple validation for Rail Freight / Wagon
-          } else if (
-            item.qtyPerCount != null &&
-            Number(item.qtyPerCount) > 0 &&
-            item.quantity != null &&
-            Number(item.quantity) > 0 &&
-            !isDivisible(item.quantity, item.qtyPerCount)
-          ) {
-            throw new BadRequestException(
-              `Product Quantity (${item.quantity} MT) is not divisible by Qty Per Count (${item.qtyPerCount} MT). Product Quantity must be an exact multiple of Qty Per Count.`,
-            );
+          const normalizedQty = fromCentiUnits(toCentiUnits(item.quantity));
+          item.quantity = normalizedQty;
+          if (item.qtyPerCount != null) {
+            item.qtyPerCount = fromCentiUnits(toCentiUnits(item.qtyPerCount));
           }
-          item.amount = parseFloat((item.quantity * item.unitPrice).toFixed(2));
-          calculatedTotalQty += item.quantity;
+          item.amount = parseFloat((normalizedQty * item.unitPrice).toFixed(2));
+          calculatedTotalCents += toCentiUnits(normalizedQty);
           calculatedTotalAmt += item.amount;
         });
       }
+      const calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
 
       // 2. Create Header
       if (dto.transportDetails && Array.isArray(dto.transportDetails)) {
@@ -474,23 +462,19 @@ export class SalesContractService implements OnModuleInit {
           contract.contractNumber || dto.contractNumber
         )?.trim();
 
-        // Enforce shipment quantity & container integrity
-        const totalShipmentQty = dto.shipments.reduce(
-          (sum, s) => sum + (Number(s.quantity) || 0),
+        // Validate exact 2-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
+        const totalShipmentCents = dto.shipments.reduce(
+          (sum, s) => sum + toCentiUnits(s.quantity),
           0,
         );
-        const shouldDistribute =
-          calculatedTotalQty > 0 &&
-          Math.abs(totalShipmentQty - calculatedTotalQty) > 0.01;
-        const autoQuantities = shouldDistribute
-          ? distributeShipmentQuantities(
-              calculatedTotalQty,
-              (dto.items || []).find(
-                (i) => i.qtyPerCount != null && Number(i.qtyPerCount) > 0,
-              )?.qtyPerCount || dto.items?.[0]?.qtyPerCount,
-              { allowRemainder: isRailFreight },
-            )
-          : [];
+        if (
+          calculatedTotalCents > 0 &&
+          totalShipmentCents !== calculatedTotalCents
+        ) {
+          throw new BadRequestException(
+            `Shipment Quantity Total (${fromCentiUnits(totalShipmentCents).toFixed(2)} MT) does not match Product Quantity (${calculatedTotalQty.toFixed(2)} MT).`,
+          );
+        }
 
         // Auto Route Source Mapping & Dynamic Freight Evaluation
         const scDest =
@@ -506,11 +490,9 @@ export class SalesContractService implements OnModuleInit {
         const shipmentsToCreate = dto.shipments.map((shipment, index) => {
           const sNo = shipment.shipmentNo || index + 1;
           const finalQty =
-            shouldDistribute && autoQuantities[index] !== undefined
-              ? autoQuantities[index]
-              : shipment.quantity != null
-                ? Number(shipment.quantity)
-                : 0;
+            shipment.quantity != null
+              ? fromCentiUnits(toCentiUnits(shipment.quantity))
+              : 0;
           const finalContainers =
             shipment.noOfContainers != null && shipment.noOfContainers >= 1
               ? shipment.noOfContainers
@@ -973,17 +955,26 @@ export class SalesContractService implements OnModuleInit {
           t,
         );
       }
-      // Enforce Data Integrity: Recalculate Totals
-      let calculatedTotalQty = dto.totalQuantity || contract.totalQuantity;
+      // Enforce Data Integrity: Recalculate Totals using consistent 2-decimal precision
+      let calculatedTotalCents = toCentiUnits(
+        dto.totalQuantity ?? contract.totalQuantity,
+      );
+      let calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
       let calculatedTotalAmt = dto.totalAmount || contract.totalAmount;
       if (dto.items && dto.items.length > 0) {
-        calculatedTotalQty = 0;
+        calculatedTotalCents = 0;
         calculatedTotalAmt = 0;
         dto.items.forEach((item) => {
-          item.amount = parseFloat((item.quantity * item.unitPrice).toFixed(2));
-          calculatedTotalQty += item.quantity;
+          const normalizedQty = fromCentiUnits(toCentiUnits(item.quantity));
+          item.quantity = normalizedQty;
+          if (item.qtyPerCount != null) {
+            item.qtyPerCount = fromCentiUnits(toCentiUnits(item.qtyPerCount));
+          }
+          item.amount = parseFloat((normalizedQty * item.unitPrice).toFixed(2));
+          calculatedTotalCents += toCentiUnits(normalizedQty);
           calculatedTotalAmt += item.amount;
         });
+        calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
       }
 
       // 1. Update Header
@@ -1104,38 +1095,7 @@ export class SalesContractService implements OnModuleInit {
       await contract.update(updateData, { transaction: t });
 
       // 2. Update Items
-      const isRailFreight =
-        getContractTransportMode({
-          originTransportMode:
-            dto.originTransportMode !== undefined
-              ? dto.originTransportMode
-              : contract.originTransportMode,
-          destinationTransportMode:
-            dto.destinationTransportMode !== undefined
-              ? dto.destinationTransportMode
-              : contract.destinationTransportMode,
-          transportMode:
-            dto.transportMode !== undefined
-              ? dto.transportMode
-              : contract.transportMode,
-        }) === 'RAIL';
-
       if (dto.items) {
-        dto.items.forEach((item) => {
-          if (isRailFreight) {
-            // Skip exact multiple validation for Rail Freight / Wagon
-          } else if (
-            item.qtyPerCount != null &&
-            Number(item.qtyPerCount) > 0 &&
-            item.quantity != null &&
-            Number(item.quantity) > 0 &&
-            !isDivisible(item.quantity, item.qtyPerCount)
-          ) {
-            throw new BadRequestException(
-              `Product Quantity (${item.quantity} MT) is not divisible by Qty Per Count (${item.qtyPerCount} MT). Product Quantity must be an exact multiple of Qty Per Count.`,
-            );
-          }
-        });
         const existingItems = await this.itemModel.findAll({
           where: { salesContractId: contract.id },
           transaction: t,
@@ -1340,23 +1300,19 @@ export class SalesContractService implements OnModuleInit {
           }
         }
 
-        // Enforce shipment quantity & container integrity
-        const totalShipmentQty = dto.shipments.reduce(
-          (sum, s) => sum + (Number(s.quantity) || 0),
+        // Validate exact 2-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
+        const totalShipmentCents = dto.shipments.reduce(
+          (sum, s) => sum + toCentiUnits(s.quantity),
           0,
         );
-        const shouldDistribute =
-          calculatedTotalQty > 0 &&
-          Math.abs(totalShipmentQty - calculatedTotalQty) > 0.01;
-        const autoQuantities = shouldDistribute
-          ? distributeShipmentQuantities(
-              calculatedTotalQty,
-              (dto.items || []).find(
-                (i) => i.qtyPerCount != null && Number(i.qtyPerCount) > 0,
-              )?.qtyPerCount || dto.items?.[0]?.qtyPerCount,
-              { allowRemainder: isRailFreight },
-            )
-          : [];
+        if (
+          calculatedTotalCents > 0 &&
+          totalShipmentCents !== calculatedTotalCents
+        ) {
+          throw new BadRequestException(
+            `Shipment Quantity Total (${fromCentiUnits(totalShipmentCents).toFixed(2)} MT) does not match Product Quantity (${calculatedTotalQty.toFixed(2)} MT).`,
+          );
+        }
 
         const scDest =
           contract.destinationSelectionMode === 'enquiry'
@@ -1386,11 +1342,9 @@ export class SalesContractService implements OnModuleInit {
           const shipment = dto.shipments[index] as any;
           const sNo = shipment.shipmentNo || index + 1;
           const finalQty =
-            shouldDistribute && autoQuantities[index] !== undefined
-              ? autoQuantities[index]
-              : shipment.quantity != null
-                ? Number(shipment.quantity)
-                : 0;
+            shipment.quantity != null
+              ? fromCentiUnits(toCentiUnits(shipment.quantity))
+              : 0;
           const finalContainers =
             shipment.noOfContainers != null && shipment.noOfContainers >= 1
               ? shipment.noOfContainers

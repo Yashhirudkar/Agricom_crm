@@ -35,6 +35,11 @@ import {
 import { BusinessTransactionService } from '../../system/services/business-transaction.service';
 import { formatLogisticsLocation } from '../../logistics/utils/logistics-location.util';
 import { getContractTransportMode } from '../../sales-contracts/utils/quantity-description.util';
+import {
+  fromCentiUnits,
+  getAllowedPurchaseQuantities,
+  toCentiUnits,
+} from '../../sales-contracts/utils/shipment-distribution.util';
 
 // Status transition rules
 const STATUS_TRANSITIONS: Record<string, string[]> = {
@@ -455,6 +460,23 @@ export class PurchaseContractService {
         (sum, item) => sum + (Number(item.quantity) || 0),
         0,
       );
+    const scTotalCents = toCentiUnits(scTotalQty);
+
+    const salesShipments = await this.salesShipmentModel.findAll({
+      where: { salesContractId },
+      attributes: [
+        'id',
+        'quantity',
+        'status',
+        'shipmentSequence',
+        'shipmentNo',
+      ],
+      order: [
+        ['shipmentSequence', 'ASC'],
+        ['shipmentNo', 'ASC'],
+        ['id', 'ASC'],
+      ],
+    });
 
     let qtyPerCount = Number(
       (salesContract.items || []).find((item) => Number(item.qtyPerCount) > 0)
@@ -462,38 +484,11 @@ export class PurchaseContractService {
     );
 
     if (qtyPerCount <= 0) {
-      const firstShipment = await this.salesShipmentModel.findOne({
-        where: { salesContractId },
-        attributes: ['quantity'],
-        order: [
-          ['shipmentSequence', 'ASC'],
-          ['shipmentNo', 'ASC'],
-          ['id', 'ASC'],
-        ],
-      });
-      if (firstShipment && Number(firstShipment.quantity) > 0) {
-        qtyPerCount = Number(firstShipment.quantity);
-      }
-    }
-
-    if (isRailFreight) {
-      // Skip exact multiple validation for Rail Freight / Wagon
-    } else if (qtyPerCount > 0 && requestedQty > 0) {
-      const remainder = requestedQty % qtyPerCount;
-      const isMultiple =
-        Math.abs(remainder) < 0.0001 ||
-        Math.abs(remainder - qtyPerCount) < 0.0001;
-
-      if (!isMultiple) {
-        const allowedValues: number[] = [];
-        for (let q = qtyPerCount; q <= scTotalQty + 0.0001; q += qtyPerCount) {
-          allowedValues.push(Math.round(q * 100) / 100);
-        }
-        throw new BadRequestException(
-          `Invalid Purchase Quantity.\n\n` +
-            `Purchase Contract quantity must be in multiples of the Sales Contract shipment size (${qtyPerCount} MT).\n\n` +
-            `Allowed values:\n${allowedValues.join(', ')}`,
-        );
+      const firstActiveShipment = (salesShipments || []).find(
+        (s) => s.status !== 'Cancelled' && Number(s.quantity) > 0,
+      );
+      if (firstActiveShipment) {
+        qtyPerCount = Number(firstActiveShipment.quantity);
       }
     }
 
@@ -516,23 +511,64 @@ export class PurchaseContractService {
       ],
     });
 
-    let otherAllocated = 0;
+    let otherAllocatedCents = 0;
+    let precedingAllocatedCents = 0;
     for (const other of otherPcs) {
-      otherAllocated += this.getPcQuantity(other);
+      const qtyCents = toCentiUnits(this.getPcQuantity(other));
+      otherAllocatedCents += qtyCents;
+      if (
+        excludePurchaseContractId == null ||
+        other.id == null ||
+        Number(other.id) < Number(excludePurchaseContractId)
+      ) {
+        precedingAllocatedCents += qtyCents;
+      }
     }
-    otherAllocated = Math.round(otherAllocated * 100) / 100;
+    const otherAllocated = fromCentiUnits(otherAllocatedCents);
 
-    const totalQty = Math.round((otherAllocated + requestedQty) * 100) / 100;
+    const totalQty =
+      Math.round((otherAllocated + requestedQty) * 10000) / 10000;
     if (scTotalQty < totalQty - 0.0001) {
       const availableForThisPc = Math.max(
         0,
-        Math.round((scTotalQty - otherAllocated) * 100) / 100,
+        fromCentiUnits(scTotalCents - otherAllocatedCents),
       );
       throw new BadRequestException(
-        `Total Purchase Contract Quantity (${totalQty} MT) exceeds Sales Contract Quantity (${scTotalQty} MT). ` +
+        `Total Purchase Contract Quantity (${Math.round((otherAllocated + requestedQty) * 100) / 100} MT) exceeds Sales Contract Quantity (${fromCentiUnits(scTotalCents)} MT). ` +
           `Available: ${availableForThisPc} MT ` +
-          `(SC Total: ${scTotalQty} MT − Other Purchase Contracts: ${otherAllocated} MT).`,
+          `(SC Total: ${fromCentiUnits(scTotalCents)} MT − Other Purchase Contracts: ${otherAllocated} MT).`,
       );
+    }
+
+    if (!isRailFreight && requestedQty > 0) {
+      const availableCents =
+        scTotalCents > 0
+          ? Math.max(0, scTotalCents - otherAllocatedCents)
+          : undefined;
+      const allowedValues = getAllowedPurchaseQuantities({
+        salesContractQty: fromCentiUnits(scTotalCents),
+        qtyPerCount,
+        salesShipments,
+        precedingAllocated: fromCentiUnits(precedingAllocatedCents),
+        maxAllowedForThisPc:
+          availableCents !== undefined
+            ? fromCentiUnits(availableCents)
+            : undefined,
+        allowRemainder: false,
+      });
+
+      if (allowedValues.length > 0) {
+        const isAllowed = allowedValues.some(
+          (v) => Math.abs(requestedQty - v) < 0.0001,
+        );
+        if (!isAllowed) {
+          throw new BadRequestException(
+            `Invalid Purchase Quantity.\n\n` +
+              `Purchase Contract quantity must align with the Sales Contract shipment schedule.\n\n` +
+              `Allowed values:\n${allowedValues.join(', ')}`,
+          );
+        }
+      }
     }
   }
 

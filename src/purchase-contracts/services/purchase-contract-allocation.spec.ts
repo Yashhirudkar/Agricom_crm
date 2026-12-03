@@ -354,12 +354,12 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
   });
 
   it.each([23, 30, 45, 67])(
-    'should reject invalid quantity %d that is not an exact multiple of Qty Per Count (22 MT)',
+    'should reject invalid quantity %d that does not align with the Sales Contract shipments (22 MT each)',
     async (invalidQty) => {
       await expect(
         service.ensureExists(1, 1, undefined, true, invalidQty),
       ).rejects.toThrow(
-        /Purchase Contract quantity must be in multiples of the Sales Contract shipment size \(22 MT\)/,
+        /Invalid Purchase Quantity[\s\S]*Allowed values:\s*22, 44, 66, 88/,
       );
     },
   );
@@ -397,6 +397,130 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       const pc1 = await service.ensureExists(1, 1, undefined, true, 90);
       expect(pc1.quantity).toEqual('90');
       expect(shipmentLinksStore.filter((l) => l.purchaseContractId === pc1.id).map((l) => l.shipmentId)).toEqual([1, 2, 3, 4, 5]);
+    } finally {
+      scModelFindByPk.mockResolvedValue(mockSalesContract);
+      scShipmentFindAll.mockResolvedValue(mockSalesShipments);
+    }
+  });
+
+  it('should accept 76 MT and cumulative balanced shipment quantities ([25.33, 25.33, 25.34]) while rejecting 75.99 MT', async () => {
+    const scModelFindByPk = (service as any).salesContractModel
+      .findByPk as jest.Mock;
+    const scShipmentFindAll = (service as any).salesShipmentModel
+      .findAll as jest.Mock;
+    const balancedSc = {
+      ...mockSalesContract,
+      totalQuantity: 76,
+      items: [
+        { productId: 1, quantity: 76, qtyPerCount: 25.33, unitPrice: 500 },
+      ],
+    };
+    const balancedShipments = [
+      {
+        id: 1,
+        salesContractId: 1,
+        quantity: 25.33,
+        shipmentSequence: 1,
+        shipmentNo: 'S1',
+        status: 'Pending',
+      },
+      {
+        id: 2,
+        salesContractId: 1,
+        quantity: 25.33,
+        shipmentSequence: 2,
+        shipmentNo: 'S2',
+        status: 'Pending',
+      },
+      {
+        id: 3,
+        salesContractId: 1,
+        quantity: 25.34,
+        shipmentSequence: 3,
+        shipmentNo: 'S3',
+        status: 'Pending',
+      },
+    ];
+    scModelFindByPk.mockResolvedValue(balancedSc);
+    scShipmentFindAll.mockResolvedValue(balancedShipments);
+
+    try {
+      await expect(
+        service.ensureExists(1, 1, undefined, true, 75.99),
+      ).rejects.toThrow(
+        /Invalid Purchase Quantity[\s\S]*Allowed values:\s*25\.33, 50\.66, 76/,
+      );
+
+      const pcFull = await service.ensureExists(1, 1, undefined, true, 76);
+      expect(pcFull.quantity).toEqual('76');
+      expect(
+        shipmentLinksStore
+          .filter((l) => l.purchaseContractId === pcFull.id)
+          .map((l) => l.shipmentId),
+      ).toEqual([1, 2, 3]);
+    } finally {
+      scModelFindByPk.mockResolvedValue(mockSalesContract);
+      scShipmentFindAll.mockResolvedValue(mockSalesShipments);
+    }
+  });
+
+  it('should allow split balanced Purchase Contracts (25.33 MT + 50.67 MT = 76 MT)', async () => {
+    const scModelFindByPk = (service as any).salesContractModel
+      .findByPk as jest.Mock;
+    const scShipmentFindAll = (service as any).salesShipmentModel
+      .findAll as jest.Mock;
+    const balancedSc = {
+      ...mockSalesContract,
+      totalQuantity: 76,
+      items: [
+        { productId: 1, quantity: 76, qtyPerCount: 25.33, unitPrice: 500 },
+      ],
+    };
+    const balancedShipments = [
+      {
+        id: 1,
+        salesContractId: 1,
+        quantity: 25.33,
+        shipmentSequence: 1,
+        shipmentNo: 'S1',
+        status: 'Pending',
+      },
+      {
+        id: 2,
+        salesContractId: 1,
+        quantity: 25.33,
+        shipmentSequence: 2,
+        shipmentNo: 'S2',
+        status: 'Pending',
+      },
+      {
+        id: 3,
+        salesContractId: 1,
+        quantity: 25.34,
+        shipmentSequence: 3,
+        shipmentNo: 'S3',
+        status: 'Pending',
+      },
+    ];
+    scModelFindByPk.mockResolvedValue(balancedSc);
+    scShipmentFindAll.mockResolvedValue(balancedShipments);
+
+    try {
+      const pc1 = await service.ensureExists(1, 1, undefined, true, 25.33);
+      expect(pc1.quantity).toEqual('25.33');
+      expect(
+        shipmentLinksStore
+          .filter((l) => l.purchaseContractId === pc1.id)
+          .map((l) => l.shipmentId),
+      ).toEqual([1]);
+
+      const pc2 = await service.ensureExists(1, 1, undefined, true, 50.67);
+      expect(pc2.quantity).toEqual('50.67');
+      expect(
+        shipmentLinksStore
+          .filter((l) => l.purchaseContractId === pc2.id)
+          .map((l) => l.shipmentId),
+      ).toEqual([2, 3]);
     } finally {
       scModelFindByPk.mockResolvedValue(mockSalesContract);
       scShipmentFindAll.mockResolvedValue(mockSalesShipments);
