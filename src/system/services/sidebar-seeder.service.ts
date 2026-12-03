@@ -1106,13 +1106,61 @@ export class SidebarSeederService implements OnApplicationBootstrap {
         );
       }
 
+      // Sync Packing List
+      const packingListItems = await this.sidebarItemModel.findAll({
+        where: { route: '/documents/packing-lists' },
+      });
+
+      let packingListItemId: number | null = null;
+
+      if (packingListItems.length > 0) {
+        for (const item of packingListItems) {
+          let modified = false;
+          if (item.name !== 'Packing List') {
+            item.name = 'Packing List';
+            modified = true;
+          }
+          if (item.folder_id !== docsFolder.id) {
+            item.folder_id = docsFolder.id;
+            modified = true;
+          }
+          if (item.icon_name !== 'ClipboardList') {
+            item.icon_name = 'ClipboardList';
+            modified = true;
+          }
+          if (item.permission_link !== 'packing_list:view') {
+            item.permission_link = 'packing_list:view';
+            modified = true;
+          }
+          if (modified) {
+            await item.save();
+            this.logger.log(`Updated sidebar item ${item.id} (/documents/packing-lists)`);
+          }
+          packingListItemId = item.id;
+        }
+      } else {
+        const newItem = await this.sidebarItemModel.create({
+          name: 'Packing List',
+          route: '/documents/packing-lists',
+          icon_name: 'ClipboardList',
+          folder_id: docsFolder.id,
+          sort_order: 30,
+          is_active: true,
+          permission_link: 'packing_list:view',
+        });
+        packingListItemId = newItem.id;
+        this.logger.log(
+          'Created /documents/packing-lists sidebar item with packing_list:view permission_link',
+        );
+      }
+
       const seq = this.sidebarItemModel.sequelize;
       if (seq) {
         const clients = (await seq.query(`SELECT id FROM clients;`, {
           type: 'SELECT',
         })) as any[];
 
-        for (const itemId of [stuffingItemId, invoiceItemId].filter(Boolean)) {
+        for (const itemId of [stuffingItemId, invoiceItemId, packingListItemId].filter(Boolean)) {
           for (const client of clients) {
             await seq
               .query(

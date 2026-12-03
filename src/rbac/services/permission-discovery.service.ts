@@ -123,6 +123,12 @@ export class PermissionDiscoveryService implements OnApplicationBootstrap {
       'bank_management:create',
       'bank_management:update',
       'bank_management:delete',
+      'packing_list:view',
+      'packing_list:create',
+      'packing_list:update',
+      'packing_list:delete',
+      'packing_list:print',
+      'packing_list:download',
     ];
     extraPermissions.forEach((p) => discoveredPermissions.add(p));
 
@@ -187,6 +193,7 @@ export class PermissionDiscoveryService implements OnApplicationBootstrap {
         moduleName = 'Freight Allocation';
       else if (
         resourceName === 'shipment_stuffing_execution' ||
+        resourceName === 'packing_list' ||
         resourceName === 'documents'
       )
         moduleName = 'Documents';
@@ -313,6 +320,8 @@ export class PermissionDiscoveryService implements OnApplicationBootstrap {
             return 'Currency Accounts';
           case 'bank_management':
             return 'Bank Management';
+          case 'packing_list':
+            return 'Packing List';
           default:
             return fallback || name;
         }

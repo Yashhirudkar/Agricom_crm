@@ -5,6 +5,10 @@ import { ExportInvoicesModule } from './export-invoices/export-invoices.module';
 import { ExportInvoice } from './export-invoices/models/export-invoice.model';
 import { ExportInvoiceSequence } from './export-invoices/models/export-invoice-sequence.model';
 import { ExportInvoiceStuffingGroup } from './export-invoices/models/export-invoice-stuffing-group.model';
+import { PackingListsModule } from './packing-lists/packing-lists.module';
+import { PackingList } from './packing-lists/models/packing-list.model';
+import { PackingListSequence } from './packing-lists/models/packing-list-sequence.model';
+import { PackingListStuffingGroup } from './packing-lists/models/packing-list-stuffing-group.model';
 import { DomesticBank } from './banks/models/domestic-bank.model';
 import { NostroBank } from './banks/models/nostro-bank.model';
 import { CurrencyAccount } from './banks/models/currency-account.model';
@@ -383,6 +387,9 @@ import {
             ExportInvoice,
             ExportInvoiceSequence,
             ExportInvoiceStuffingGroup,
+            PackingList,
+            PackingListSequence,
+            PackingListStuffingGroup,
             DomesticBank,
             NostroBank,
             CurrencyAccount,
@@ -473,6 +480,7 @@ import {
     MonthlyTargetsModule,
     ExchangeRateModule,
     ExportInvoicesModule,
+    PackingListsModule,
     BanksModule,
   ],
   providers: [

@@ -1155,5 +1155,112 @@ describe('ShipmentService - Pending and Executed Tabs', () => {
       expect(res.stuffingGroupExportInvoiceId).toBe(405);
       expect(res.stuffingGroupExportInvoiceNumber).toBe('EXP-005-SC50');
     });
+
+    it('enriches findOne with linked StuffingExecutionGroup and independent PackingList metadata', async () => {
+      const mockGroupModel: any = {
+        findAll: jest.fn().mockResolvedValue([
+          {
+            get: () => ({
+              id: 89,
+              groupReference: 'SEG-SC50-103',
+              stuffingStatus: 'Completed',
+              items: [
+                {
+                  sequenceOrder: 1,
+                  shipment: { id: 103, shipmentNo: 3, shipmentReference: 'SHP-103', quantity: 20 },
+                },
+                {
+                  sequenceOrder: 2,
+                  shipment: { id: 104, shipmentNo: 4, shipmentReference: 'SHP-104', quantity: 20 },
+                },
+              ],
+            }),
+          },
+        ]),
+      };
+      const mockGroupItemModel: any = {
+        findAll: jest.fn().mockResolvedValue([{ stuffingGroupId: 89, shipmentId: 103 }]),
+      };
+      const mockInvGroupModel: any = { findAll: jest.fn().mockResolvedValue([]) };
+      const mockPlGroupModel: any = {
+        findAll: jest.fn().mockResolvedValue([
+          {
+            stuffingGroupId: 89,
+            packingListId: 702,
+            packingList: { id: 702, packingListNumber: 'PL-030-SC50', status: 'Draft' },
+          },
+        ]),
+      };
+      const shipmentModelWithSeq = {
+        ...mockShipmentModel,
+        sequelize: {
+          models: {
+            ExportInvoiceStuffingGroup: mockInvGroupModel,
+            ExportInvoice: {},
+            PackingListStuffingGroup: mockPlGroupModel,
+            PackingList: {},
+          },
+        },
+        findByPk: jest.fn().mockResolvedValue({
+          id: 103,
+          salesContractId: 50,
+          salesContract: {
+            id: 50,
+            companyId: 1,
+            buyer: { entityName: 'Buyer' },
+          },
+          toJSON: () => ({
+            id: 103,
+            salesContractId: 50,
+            salesContract: {
+              id: 50,
+              companyId: 1,
+              buyer: { entityName: 'Buyer' },
+            },
+          }),
+        }),
+      };
+      mockReadinessService.evaluate = jest.fn().mockResolvedValue({
+        cargoReady: true,
+        freightReady: true,
+        freightRequired: false,
+        isFreightNotApplicable: true,
+        freightAllocationStatus: 'No',
+        systemReady: true,
+        manualReadyOverride: null,
+        readyForShipment: true,
+        isManualOverride: false,
+        readySource: 'System',
+        reasons: [],
+      });
+
+      const groupedService = new ShipmentService(
+        shipmentModelWithSeq as any,
+        mockContractModel,
+        mockItemModel,
+        mockDocModel,
+        mockDocFileModel,
+        mockPurchaseContractService,
+        mockStockService,
+        mockReadinessService,
+        mockAuditService,
+        mockStuffingModel,
+        mockAttachmentModel,
+        mockLogisticsModel,
+        mockFreightQuoteModel,
+        mockSequelize,
+        mockGroupModel,
+        mockGroupItemModel,
+      );
+
+      const res: any = await groupedService.findOne(103, { companyId: 1 });
+      expect(res.stuffingGroupId).toBe(89);
+      expect(res.stuffingGroupPackingListId).toBe(702);
+      expect(res.stuffingGroupPackingListNumber).toBe('PL-030-SC50');
+      expect(res.packingListId).toBe(702);
+      expect(res.packingListNumber).toBe('PL-030-SC50');
+      expect(res.packingListStatus).toBe('Draft');
+      expect(res.exportInvoiceId).toBeNull();
+    });
   });
 });

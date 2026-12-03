@@ -87,7 +87,7 @@ export class ExportInvoicesService {
    * Uses the Sales Contract's independent exportCommercialCode when present so non-numeric
    * contract numbers (e.g. AA.12627) stay solely on Seller Order No.
    */
-  private resolveExportCommercialCode(
+  public resolveExportCommercialCode(
     contract?: {
       exportCommercialCode?: string | null;
       contractNumber?: string | null;
@@ -559,7 +559,7 @@ export class ExportInvoicesService {
     return Boolean(inv?.id);
   }
 
-  private parseIdList(
+  public parseIdList(
     rawInput: unknown,
     label: string,
     rejectDuplicates: boolean = false,
@@ -616,7 +616,7 @@ export class ExportInvoicesService {
     return Array.from(keys);
   }
 
-  private assertCombinedInvoiceEligibility(
+  public assertCombinedInvoiceEligibility(
     orderedShipments: SalesContractShipment[],
   ): void {
     const contractIds = new Set(
@@ -656,7 +656,7 @@ export class ExportInvoicesService {
     }
   }
 
-  private isStuffingCompleted(stuffing: any): boolean {
+  public isStuffingCompleted(stuffing: any): boolean {
     if (!stuffing) return false;
     const stStatus = String(stuffing.stuffingStatus || '')
       .trim()
@@ -1131,7 +1131,7 @@ export class ExportInvoicesService {
     );
   }
 
-  private shipmentIncludeTree() {
+  public shipmentIncludeTree() {
     return [
       {
         model: SalesContract,
@@ -1453,7 +1453,7 @@ export class ExportInvoicesService {
     };
   }
 
-  private async buildCombinedInitPayload(
+  public async buildCombinedInitPayload(
     orderedShipments: SalesContractShipment[],
     stuffingByShipmentId: Map<number, ShipmentStuffing>,
     user?: any,
