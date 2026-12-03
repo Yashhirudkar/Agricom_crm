@@ -1,29 +1,32 @@
 /// <reference types="jest" />
 
 import {
-  CENTI_SCALE,
+  MILLI_SCALE,
   QUANTITY_PRECISION_DECIMALS,
   distributeEqualQuantities,
   distributeShipmentQuantities,
-  fromCentiUnits,
+  formatQuantityMt,
+  fromMilliUnits,
   getAllowedPurchaseQuantities,
   isDivisible,
-  roundDownToTwoDecimals,
-  toCentiUnits,
+  roundDownToThreeDecimals,
+  toMilliUnits,
 } from './shipment-distribution.util';
 
-describe('shipment-distribution.util (2-decimal consistent precision)', () => {
-  it('uses shared 2-decimal centi-unit arithmetic without float drift', () => {
-    expect(QUANTITY_PRECISION_DECIMALS).toBe(2);
-    expect(CENTI_SCALE).toBe(100);
-    expect(toCentiUnits(25.333)).toBe(2533);
-    expect(toCentiUnits('25.34')).toBe(2534);
+describe('shipment-distribution.util (3-decimal consistent precision)', () => {
+  it('uses shared 3-decimal milli-unit arithmetic without float drift', () => {
+    expect(QUANTITY_PRECISION_DECIMALS).toBe(3);
+    expect(MILLI_SCALE).toBe(1000);
+    expect(toMilliUnits(25.333)).toBe(25333);
+    expect(toMilliUnits('25.334')).toBe(25334);
     expect(
-      fromCentiUnits(
-        toCentiUnits(25.33) + toCentiUnits(25.33) + toCentiUnits(25.34),
+      fromMilliUnits(
+        toMilliUnits(25.333) + toMilliUnits(25.333) + toMilliUnits(25.334),
       ),
     ).toBe(76);
-    expect(roundDownToTwoDecimals(76 / 3)).toBe(25.33);
+    expect(roundDownToThreeDecimals(76 / 3)).toBe(25.333);
+    expect(formatQuantityMt(25.333)).toBe('25.333');
+    expect(formatQuantityMt(76)).toBe('76.00');
   });
 
   describe('isDivisible', () => {
@@ -41,10 +44,15 @@ describe('shipment-distribution.util (2-decimal consistent precision)', () => {
   });
 
   describe('distributeEqualQuantities', () => {
-    it('assigns roundDown(exactQty, 2) to shipments 1..N-1 and exact remainder to the last shipment', () => {
-      expect(distributeEqualQuantities(76, 3)).toEqual([25.33, 25.33, 25.34]);
+    it('assigns roundDown(exactQty, 3) to shipments 1..N-1 and exact remainder to the last shipment', () => {
+      expect(distributeEqualQuantities(76, 3)).toEqual([
+        25.333, 25.333, 25.334,
+      ]);
+      expect(distributeEqualQuantities(75.999, 3)).toEqual([
+        25.333, 25.333, 25.333,
+      ]);
       expect(distributeEqualQuantities(100, 6)).toEqual([
-        16.66, 16.66, 16.66, 16.66, 16.66, 16.7,
+        16.666, 16.666, 16.666, 16.666, 16.666, 16.67,
       ]);
       expect(distributeEqualQuantities(50, 4)).toEqual([
         12.5, 12.5, 12.5, 12.5,
@@ -53,15 +61,18 @@ describe('shipment-distribution.util (2-decimal consistent precision)', () => {
   });
 
   describe('distributeShipmentQuantities', () => {
-    it('distributes non-multiples across calculated shipments using 2-decimal remainder logic', () => {
+    it('distributes non-multiples across calculated shipments using 3-decimal remainder logic', () => {
       expect(distributeShipmentQuantities(76, 25.33)).toEqual([
-        25.33, 25.33, 25.34,
+        25.333, 25.333, 25.334,
       ]);
       expect(distributeShipmentQuantities(76, 25.333)).toEqual([
-        25.33, 25.33, 25.34,
+        25.333, 25.333, 25.334,
+      ]);
+      expect(distributeShipmentQuantities(75.999, 25.333)).toEqual([
+        25.333, 25.333, 25.333,
       ]);
       expect(distributeShipmentQuantities(76, 0, { numShipments: 3 })).toEqual([
-        25.33, 25.33, 25.34,
+        25.333, 25.333, 25.334,
       ]);
       expect(distributeShipmentQuantities(90, 22)).toEqual([
         22.5, 22.5, 22.5, 22.5,
@@ -80,6 +91,9 @@ describe('shipment-distribution.util (2-decimal consistent precision)', () => {
         distributeShipmentQuantities(415, 37, { allowRemainder: true }),
       ).toEqual([37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 8]);
       expect(
+        distributeShipmentQuantities(76, 25.333, { allowRemainder: true }),
+      ).toEqual([25.333, 25.333, 25.333, 0.001]);
+      expect(
         distributeShipmentQuantities(15, 22, { allowRemainder: true }),
       ).toEqual([15]);
     });
@@ -88,43 +102,43 @@ describe('shipment-distribution.util (2-decimal consistent precision)', () => {
   describe('getAllowedPurchaseQuantities', () => {
     it('computes cumulative balanced shipment totals for 76 MT / 3 shipments', () => {
       const shipments = [
-        { quantity: 25.33, status: 'Pending' },
-        { quantity: 25.33, status: 'Pending' },
-        { quantity: 25.34, status: 'Pending' },
+        { quantity: 25.333, status: 'Pending' },
+        { quantity: 25.333, status: 'Pending' },
+        { quantity: 25.334, status: 'Pending' },
       ];
 
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 76,
-          qtyPerCount: 25.33,
+          qtyPerCount: 25.333,
           salesShipments: shipments,
         }),
-      ).toEqual([25.33, 50.66, 76]);
+      ).toEqual([25.333, 50.666, 76]);
 
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 76,
-          qtyPerCount: 25.33,
+          qtyPerCount: 25.333,
           salesShipments: shipments,
-          precedingAllocated: 25.33,
-          maxAllowedForThisPc: 50.67,
+          precedingAllocated: 25.333,
+          maxAllowedForThisPc: 50.667,
         }),
-      ).toEqual([25.33, 50.67]);
+      ).toEqual([25.333, 50.667]);
 
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 76,
-          qtyPerCount: 25.33,
+          qtyPerCount: 25.333,
           salesShipments: shipments,
-          precedingAllocated: 50.66,
-          maxAllowedForThisPc: 25.34,
+          precedingAllocated: 50.666,
+          maxAllowedForThisPc: 25.334,
         }),
-      ).toEqual([25.34]);
+      ).toEqual([25.334]);
 
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 76,
-          qtyPerCount: 25.33,
+          qtyPerCount: 25.333,
           salesShipments: shipments,
           precedingAllocated: 76,
           maxAllowedForThisPc: 0,
@@ -136,22 +150,22 @@ describe('shipment-distribution.util (2-decimal consistent precision)', () => {
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 76,
-          qtyPerCount: 25.33,
+          qtyPerCount: 25.333,
           salesShipments: [
-            { quantity: 25.33, status: 'Pending' },
-            { quantity: 25.33, status: 'Pending' },
-            { quantity: 25.33, status: 'Pending' },
+            { quantity: 25.333, status: 'Pending' },
+            { quantity: 25.333, status: 'Pending' },
+            { quantity: 25.333, status: 'Pending' },
           ],
         }),
-      ).toEqual([25.33, 50.66, 76]);
+      ).toEqual([25.333, 50.666, 76]);
 
       expect(
         getAllowedPurchaseQuantities({
           salesContractQty: 100,
-          qtyPerCount: 16.66,
+          qtyPerCount: 16.666,
           salesShipments: [],
         }),
-      ).toEqual([16.66, 33.32, 49.98, 66.64, 83.3, 100]);
+      ).toEqual([16.666, 33.332, 49.998, 66.664, 83.33, 100]);
 
       expect(
         getAllowedPurchaseQuantities({

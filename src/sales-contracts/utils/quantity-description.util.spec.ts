@@ -57,10 +57,12 @@ describe('quantity-description.util', () => {
       expect(formatQuantityNumber(5000)).toBe('5000');
     });
 
-    it('should format decimals with up to 2 decimal places', () => {
+    it('should format decimals with 2 decimal places or 3 decimal places when present', () => {
       expect(formatQuantityNumber(21.5)).toBe('21.50');
       expect(formatQuantityNumber(64.5)).toBe('64.50');
       expect(formatQuantityNumber(21.25)).toBe('21.25');
+      expect(formatQuantityNumber(25.333)).toBe('25.333');
+      expect(formatQuantityNumber(75.999)).toBe('75.999');
     });
   });
 

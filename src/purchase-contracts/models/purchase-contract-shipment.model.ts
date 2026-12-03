@@ -70,7 +70,7 @@ export class PurchaseContractShipment extends BusinessReferenceEntity<PurchaseCo
   declare shipment: SalesContractShipment;
 
   @AllowNull(true)
-  @Column({ field: 'allocated_quantity', type: DataType.DECIMAL(12, 2) })
+  @Column({ field: 'allocated_quantity', type: DataType.DECIMAL(12, 3) })
   declare allocatedQuantity: number;
 
   @CreatedAt

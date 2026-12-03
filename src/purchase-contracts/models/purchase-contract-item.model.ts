@@ -57,7 +57,7 @@ export class PurchaseContractItem extends Model<PurchaseContractItem> {
   declare productName: string;
 
   @AllowNull(true)
-  @Column({ type: DataType.DECIMAL(12, 2) })
+  @Column({ type: DataType.DECIMAL(12, 3) })
   declare quantity: number;
 
   @AllowNull(true)

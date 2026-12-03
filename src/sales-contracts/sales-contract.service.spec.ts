@@ -133,11 +133,11 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     },
   );
 
-  it('create() validates Sum(Shipment Quantities) == Product Quantity and rejects 75.99 vs 76.00', async () => {
-    const dto = baseDto('sea', 76, 25.33, [
-      { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-      { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-      { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+  it('create() validates Sum(Shipment Quantities) == Product Quantity and rejects 75.999 vs 76.00', async () => {
+    const dto = baseDto('sea', 76, 25.333, [
+      { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+      { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+      { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
     ]);
 
     await expect(service.create(dto, { companyId: 1, userId: 1 })).rejects.toThrow(
@@ -146,23 +146,23 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
   });
 
   it.each(['sea', 'road', 'bulk', 'air'])(
-    'create() accepts non-multiple quantity (76 vs 25.333 -> 25.33) for %s mode when Sum(shipments) == 76.00',
+    'create() preserves 3-decimal qtyPerCount (25.333) and shipment quantities ([25.333, 25.333, 25.334]) for %s mode when Sum(shipments) == 76.00',
     async (mode) => {
       const dto = baseDto(mode, 76, 25.333, [
-        { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-        { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-        { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.34, noOfContainers: 1 },
+        { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+        { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+        { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.334, noOfContainers: 1 },
       ]);
 
       await service.create(dto, { companyId: 1, userId: 1 });
       const createdItems = mockItemModel.bulkCreate.mock.calls[0][0];
-      expect(createdItems[0].qtyPerCount).toBe(25.33);
+      expect(createdItems[0].qtyPerCount).toBe(25.333);
       const createdShipments = mockShipmentModel.bulkCreate.mock.calls[0][0];
-      expect(createdShipments.map((s: any) => s.quantity)).toEqual([25.33, 25.33, 25.34]);
+      expect(createdShipments.map((s: any) => s.quantity)).toEqual([25.333, 25.333, 25.334]);
     },
   );
 
-  it('update() allows non-multiple items across transport modes when shipment sum matches', async () => {
+  it('update() allows 3-decimal non-multiple items across transport modes when shipment sum matches', async () => {
     const mockExistingContract: any = {
       id: 101,
       companyId: 1,
@@ -197,9 +197,9 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
             },
           ],
           shipments: [
-            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.34, noOfContainers: 1 },
+            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.334, noOfContainers: 1 },
           ],
         } as any,
         { companyId: 1, userId: 1 },
@@ -207,7 +207,7 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     ).resolves.toBe(mockExistingContract);
   });
 
-  it('update() rejects mismatched shipment sum (75.99 vs 76.00)', async () => {
+  it('update() rejects mismatched 3-decimal shipment sum (75.999 vs 76.00)', async () => {
     const mockExistingContract: any = {
       id: 101,
       companyId: 1,
@@ -233,16 +233,16 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
               bagTypeId: 1,
               packingTypeId: 1,
               quality: 'Standard',
-              qtyPerCount: 25.33,
+              qtyPerCount: 25.333,
               quantity: 76,
               unitPrice: 500,
               amount: 38000,
             },
           ],
           shipments: [
-            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
-            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.33, noOfContainers: 1 },
+            { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+            { shipmentNo: 2, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
+            { shipmentNo: 3, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },
           ],
         } as any,
         { companyId: 1, userId: 1 },

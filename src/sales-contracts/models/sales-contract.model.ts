@@ -148,7 +148,7 @@ export class SalesContract extends BusinessReferenceEntity<SalesContract> {
 
   @Default(0)
   @AllowNull(false)
-  @Column({ field: 'total_quantity', type: DataType.DECIMAL(12, 2) })
+  @Column({ field: 'total_quantity', type: DataType.DECIMAL(12, 3) })
   declare totalQuantity: number;
 
   @Default(0)

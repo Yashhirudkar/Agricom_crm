@@ -403,7 +403,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
     }
   });
 
-  it('should accept 76 MT and cumulative balanced shipment quantities ([25.33, 25.33, 25.34]) while rejecting 75.99 MT', async () => {
+  it('should accept 76 MT and cumulative balanced shipment quantities ([25.333, 25.333, 25.334]) while rejecting 75.999 MT', async () => {
     const scModelFindByPk = (service as any).salesContractModel
       .findByPk as jest.Mock;
     const scShipmentFindAll = (service as any).salesShipmentModel
@@ -412,14 +412,14 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       ...mockSalesContract,
       totalQuantity: 76,
       items: [
-        { productId: 1, quantity: 76, qtyPerCount: 25.33, unitPrice: 500 },
+        { productId: 1, quantity: 76, qtyPerCount: 25.333, unitPrice: 500 },
       ],
     };
     const balancedShipments = [
       {
         id: 1,
         salesContractId: 1,
-        quantity: 25.33,
+        quantity: 25.333,
         shipmentSequence: 1,
         shipmentNo: 'S1',
         status: 'Pending',
@@ -427,7 +427,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       {
         id: 2,
         salesContractId: 1,
-        quantity: 25.33,
+        quantity: 25.333,
         shipmentSequence: 2,
         shipmentNo: 'S2',
         status: 'Pending',
@@ -435,7 +435,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       {
         id: 3,
         salesContractId: 1,
-        quantity: 25.34,
+        quantity: 25.334,
         shipmentSequence: 3,
         shipmentNo: 'S3',
         status: 'Pending',
@@ -446,9 +446,9 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
 
     try {
       await expect(
-        service.ensureExists(1, 1, undefined, true, 75.99),
+        service.ensureExists(1, 1, undefined, true, 75.999),
       ).rejects.toThrow(
-        /Invalid Purchase Quantity[\s\S]*Allowed values:\s*25\.33, 50\.66, 76/,
+        /Invalid Purchase Quantity[\s\S]*Allowed values:\s*25\.333, 50\.666, 76/,
       );
 
       const pcFull = await service.ensureExists(1, 1, undefined, true, 76);
@@ -464,7 +464,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
     }
   });
 
-  it('should allow split balanced Purchase Contracts (25.33 MT + 50.67 MT = 76 MT)', async () => {
+  it('should allow split balanced Purchase Contracts (25.333 MT + 50.667 MT = 76 MT)', async () => {
     const scModelFindByPk = (service as any).salesContractModel
       .findByPk as jest.Mock;
     const scShipmentFindAll = (service as any).salesShipmentModel
@@ -473,14 +473,14 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       ...mockSalesContract,
       totalQuantity: 76,
       items: [
-        { productId: 1, quantity: 76, qtyPerCount: 25.33, unitPrice: 500 },
+        { productId: 1, quantity: 76, qtyPerCount: 25.333, unitPrice: 500 },
       ],
     };
     const balancedShipments = [
       {
         id: 1,
         salesContractId: 1,
-        quantity: 25.33,
+        quantity: 25.333,
         shipmentSequence: 1,
         shipmentNo: 'S1',
         status: 'Pending',
@@ -488,7 +488,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       {
         id: 2,
         salesContractId: 1,
-        quantity: 25.33,
+        quantity: 25.333,
         shipmentSequence: 2,
         shipmentNo: 'S2',
         status: 'Pending',
@@ -496,7 +496,7 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
       {
         id: 3,
         salesContractId: 1,
-        quantity: 25.34,
+        quantity: 25.334,
         shipmentSequence: 3,
         shipmentNo: 'S3',
         status: 'Pending',
@@ -506,16 +506,16 @@ describe('PurchaseContractAllocationEngine (Dynamic Shipment Reallocation)', () 
     scShipmentFindAll.mockResolvedValue(balancedShipments);
 
     try {
-      const pc1 = await service.ensureExists(1, 1, undefined, true, 25.33);
-      expect(pc1.quantity).toEqual('25.33');
+      const pc1 = await service.ensureExists(1, 1, undefined, true, 25.333);
+      expect(pc1.quantity).toEqual('25.333');
       expect(
         shipmentLinksStore
           .filter((l) => l.purchaseContractId === pc1.id)
           .map((l) => l.shipmentId),
       ).toEqual([1]);
 
-      const pc2 = await service.ensureExists(1, 1, undefined, true, 50.67);
-      expect(pc2.quantity).toEqual('50.67');
+      const pc2 = await service.ensureExists(1, 1, undefined, true, 50.667);
+      expect(pc2.quantity).toEqual('50.667');
       expect(
         shipmentLinksStore
           .filter((l) => l.purchaseContractId === pc2.id)

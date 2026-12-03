@@ -1829,7 +1829,7 @@ export class ShipmentService {
       inTransit: inTransitCount,
       pendingDocuments: pendingDocsCount,
       totalContainers,
-      totalQuantity: parseFloat(totalQuantity.toFixed(2)),
+      totalQuantity: parseFloat(totalQuantity.toFixed(3)),
     };
   }
 
@@ -2736,7 +2736,7 @@ export class ShipmentService {
 
     const balanceWeight = Math.max(
       0,
-      parseFloat((purchaseContractQuantity - allocatedQuantity).toFixed(2)),
+      parseFloat((purchaseContractQuantity - allocatedQuantity).toFixed(3)),
     );
 
     // 3. Freight Info
@@ -3742,7 +3742,7 @@ export class ShipmentService {
     const remainingQuantity = Math.max(0, totalQuantityMt - loadedQuantity);
     const balanceWeight = Math.max(
       0,
-      parseFloat((purchaseContractQuantity - totalAllocatedWeight).toFixed(2)),
+      parseFloat((purchaseContractQuantity - totalAllocatedWeight).toFixed(3)),
     );
 
     // 2. Fetch Freight Quotes independently per shipment (never share Truck freight between shipments)

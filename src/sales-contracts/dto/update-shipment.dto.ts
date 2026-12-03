@@ -15,7 +15,7 @@ export class UpdateShipmentDto {
 
   @IsOptional()
   @IsNumber()
-  @Min(0.01)
+  @Min(0.001)
   quantity?: number;
 
   @IsOptional()

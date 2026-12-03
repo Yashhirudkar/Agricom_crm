@@ -43,8 +43,9 @@ import { QuerySalesContractDto } from './dto/query-sales-contract.dto';
 import { generateShipmentReference } from './utils/shipment-reference.util';
 import { getContractItemQuantityDescription } from './utils/quantity-description.util';
 import {
-  fromCentiUnits,
-  toCentiUnits,
+  formatQuantityMt,
+  fromMilliUnits,
+  toMilliUnits,
 } from './utils/shipment-distribution.util';
 import { BusinessTransactionService } from '../system/services/business-transaction.service';
 import {
@@ -468,22 +469,22 @@ export class SalesContractService implements OnModuleInit {
         }
       }
 
-      // Enforce Data Integrity: Recalculate Totals using consistent 2-decimal precision
-      let calculatedTotalCents = 0;
+      // Enforce Data Integrity: Recalculate Totals using consistent 3-decimal precision
+      let calculatedTotalMillis = 0;
       let calculatedTotalAmt = 0;
       if (dto.items && dto.items.length > 0) {
         dto.items.forEach((item) => {
-          const normalizedQty = fromCentiUnits(toCentiUnits(item.quantity));
+          const normalizedQty = fromMilliUnits(toMilliUnits(item.quantity));
           item.quantity = normalizedQty;
           if (item.qtyPerCount != null) {
-            item.qtyPerCount = fromCentiUnits(toCentiUnits(item.qtyPerCount));
+            item.qtyPerCount = fromMilliUnits(toMilliUnits(item.qtyPerCount));
           }
           item.amount = parseFloat((normalizedQty * item.unitPrice).toFixed(2));
-          calculatedTotalCents += toCentiUnits(normalizedQty);
+          calculatedTotalMillis += toMilliUnits(normalizedQty);
           calculatedTotalAmt += item.amount;
         });
       }
-      const calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
+      const calculatedTotalQty = fromMilliUnits(calculatedTotalMillis);
 
       // 2. Create Header
       if (dto.transportDetails && Array.isArray(dto.transportDetails)) {
@@ -613,17 +614,17 @@ export class SalesContractService implements OnModuleInit {
           contract.contractNumber || dto.contractNumber
         )?.trim();
 
-        // Validate exact 2-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
-        const totalShipmentCents = dto.shipments.reduce(
-          (sum, s) => sum + toCentiUnits(s.quantity),
+        // Validate exact 3-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
+        const totalShipmentMillis = dto.shipments.reduce(
+          (sum, s) => sum + toMilliUnits(s.quantity),
           0,
         );
         if (
-          calculatedTotalCents > 0 &&
-          totalShipmentCents !== calculatedTotalCents
+          calculatedTotalMillis > 0 &&
+          totalShipmentMillis !== calculatedTotalMillis
         ) {
           throw new BadRequestException(
-            `Shipment Quantity Total (${fromCentiUnits(totalShipmentCents).toFixed(2)} MT) does not match Product Quantity (${calculatedTotalQty.toFixed(2)} MT).`,
+            `Shipment Quantity Total (${formatQuantityMt(fromMilliUnits(totalShipmentMillis))} MT) does not match Product Quantity (${formatQuantityMt(calculatedTotalQty)} MT).`,
           );
         }
 
@@ -642,7 +643,7 @@ export class SalesContractService implements OnModuleInit {
           const sNo = shipment.shipmentNo || index + 1;
           const finalQty =
             shipment.quantity != null
-              ? fromCentiUnits(toCentiUnits(shipment.quantity))
+              ? fromMilliUnits(toMilliUnits(shipment.quantity))
               : 0;
           const finalContainers =
             shipment.noOfContainers != null && shipment.noOfContainers >= 1
@@ -887,10 +888,10 @@ export class SalesContractService implements OnModuleInit {
           }
         }
       }
-      allocatedQty = Math.round(allocatedQty * 100) / 100;
+      allocatedQty = fromMilliUnits(toMilliUnits(allocatedQty));
       const remainingQty = Math.max(
         0,
-        Math.round((salesQty - allocatedQty) * 100) / 100,
+        fromMilliUnits(toMilliUnits(salesQty) - toMilliUnits(allocatedQty)),
       );
 
       let purchaseContractStatus: 'NO' | 'PARTIAL' | 'FULL' = 'NO';
@@ -1084,10 +1085,10 @@ export class SalesContractService implements OnModuleInit {
         }
       }
     }
-    allocatedQty = Math.round(allocatedQty * 100) / 100;
+    allocatedQty = fromMilliUnits(toMilliUnits(allocatedQty));
     const remainingQty = Math.max(
       0,
-      Math.round((salesQty - allocatedQty) * 100) / 100,
+      fromMilliUnits(toMilliUnits(salesQty) - toMilliUnits(allocatedQty)),
     );
 
     let purchaseContractStatus: 'NO' | 'PARTIAL' | 'FULL' = 'NO';
@@ -1155,26 +1156,26 @@ export class SalesContractService implements OnModuleInit {
           t,
         );
       }
-      // Enforce Data Integrity: Recalculate Totals using consistent 2-decimal precision
-      let calculatedTotalCents = toCentiUnits(
+      // Enforce Data Integrity: Recalculate Totals using consistent 3-decimal precision
+      let calculatedTotalMillis = toMilliUnits(
         dto.totalQuantity ?? contract.totalQuantity,
       );
-      let calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
+      let calculatedTotalQty = fromMilliUnits(calculatedTotalMillis);
       let calculatedTotalAmt = dto.totalAmount || contract.totalAmount;
       if (dto.items && dto.items.length > 0) {
-        calculatedTotalCents = 0;
+        calculatedTotalMillis = 0;
         calculatedTotalAmt = 0;
         dto.items.forEach((item) => {
-          const normalizedQty = fromCentiUnits(toCentiUnits(item.quantity));
+          const normalizedQty = fromMilliUnits(toMilliUnits(item.quantity));
           item.quantity = normalizedQty;
           if (item.qtyPerCount != null) {
-            item.qtyPerCount = fromCentiUnits(toCentiUnits(item.qtyPerCount));
+            item.qtyPerCount = fromMilliUnits(toMilliUnits(item.qtyPerCount));
           }
           item.amount = parseFloat((normalizedQty * item.unitPrice).toFixed(2));
-          calculatedTotalCents += toCentiUnits(normalizedQty);
+          calculatedTotalMillis += toMilliUnits(normalizedQty);
           calculatedTotalAmt += item.amount;
         });
-        calculatedTotalQty = fromCentiUnits(calculatedTotalCents);
+        calculatedTotalQty = fromMilliUnits(calculatedTotalMillis);
       }
 
       // 1. Update Header
@@ -1506,17 +1507,17 @@ export class SalesContractService implements OnModuleInit {
           }
         }
 
-        // Validate exact 2-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
-        const totalShipmentCents = dto.shipments.reduce(
-          (sum, s) => sum + toCentiUnits(s.quantity),
+        // Validate exact 3-decimal quantity balance: Sum(Shipment Quantities) == Product Quantity
+        const totalShipmentMillis = dto.shipments.reduce(
+          (sum, s) => sum + toMilliUnits(s.quantity),
           0,
         );
         if (
-          calculatedTotalCents > 0 &&
-          totalShipmentCents !== calculatedTotalCents
+          calculatedTotalMillis > 0 &&
+          totalShipmentMillis !== calculatedTotalMillis
         ) {
           throw new BadRequestException(
-            `Shipment Quantity Total (${fromCentiUnits(totalShipmentCents).toFixed(2)} MT) does not match Product Quantity (${calculatedTotalQty.toFixed(2)} MT).`,
+            `Shipment Quantity Total (${formatQuantityMt(fromMilliUnits(totalShipmentMillis))} MT) does not match Product Quantity (${formatQuantityMt(calculatedTotalQty)} MT).`,
           );
         }
 
@@ -1549,7 +1550,7 @@ export class SalesContractService implements OnModuleInit {
           const sNo = shipment.shipmentNo || index + 1;
           const finalQty =
             shipment.quantity != null
-              ? fromCentiUnits(toCentiUnits(shipment.quantity))
+              ? fromMilliUnits(toMilliUnits(shipment.quantity))
               : 0;
           const finalContainers =
             shipment.noOfContainers != null && shipment.noOfContainers >= 1

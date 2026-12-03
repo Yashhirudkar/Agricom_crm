@@ -67,11 +67,11 @@ export class SalesContractItem extends Model<SalesContractItem> {
 
   @Default(0)
   @AllowNull(false)
-  @Column({ type: DataType.DECIMAL(12, 2) })
+  @Column({ type: DataType.DECIMAL(12, 3) })
   declare quantity: number;
 
   @AllowNull(true)
-  @Column({ field: 'qty_per_count', type: DataType.DECIMAL(12, 2) })
+  @Column({ field: 'qty_per_count', type: DataType.DECIMAL(12, 3) })
   declare qtyPerCount: number;
 
   @AllowNull(true)

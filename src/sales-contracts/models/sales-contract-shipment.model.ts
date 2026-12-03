@@ -72,7 +72,7 @@ export class SalesContractShipment extends BusinessReferenceEntity<SalesContract
 
   @Default(0)
   @AllowNull(false)
-  @Column({ type: DataType.DECIMAL(12, 2) })
+  @Column({ type: DataType.DECIMAL(12, 3) })
   declare quantity: number;
 
   @AllowNull(true)

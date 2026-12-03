@@ -50,16 +50,21 @@ export function formatContainerType(containerType?: string | null): string {
 /**
  * Formats a metric tonne quantity according to standard conventions:
  * Whole numbers without decimals (e.g. 22, 44, 104, 5000),
- * Decimal numbers with up to 2 decimal places (e.g. 21.50, 64.50).
+ * Decimal numbers with 2 decimal places when 3rd decimal is 0 (e.g. 21.50, 64.50),
+ * or 3 decimal places when present (e.g. 25.333).
  */
 export function formatQuantityNumber(val?: number | string | null): string {
   if (val == null || val === '') return '0';
   const num = typeof val === 'number' ? val : parseFloat(String(val));
   if (isNaN(num)) return '0';
-  if (num % 1 === 0) {
-    return String(Math.round(num));
+  const millis = Math.round(num * 1000);
+  if (millis % 1000 === 0) {
+    return String(millis / 1000);
   }
-  return num.toFixed(2);
+  if (millis % 10 !== 0) {
+    return (millis / 1000).toFixed(3);
+  }
+  return (millis / 1000).toFixed(2);
 }
 
 /**

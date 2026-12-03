@@ -36,9 +36,10 @@ import { BusinessTransactionService } from '../../system/services/business-trans
 import { formatLogisticsLocation } from '../../logistics/utils/logistics-location.util';
 import { getContractTransportMode } from '../../sales-contracts/utils/quantity-description.util';
 import {
-  fromCentiUnits,
+  formatQuantityMt,
+  fromMilliUnits,
   getAllowedPurchaseQuantities,
-  toCentiUnits,
+  toMilliUnits,
 } from '../../sales-contracts/utils/shipment-distribution.util';
 
 // Status transition rules
@@ -334,15 +335,16 @@ export class PurchaseContractService {
       }
 
       // 4. Validate total PC quantity <= Sales Contract quantity
-      let totalPcQty = 0;
+      let totalPcMillis = 0;
       for (const p of activePcs) {
-        totalPcQty += this.getPcQuantity(p);
+        totalPcMillis += toMilliUnits(this.getPcQuantity(p));
       }
-      totalPcQty = Math.round(totalPcQty * 100) / 100;
+      const totalPcQty = fromMilliUnits(totalPcMillis);
+      const scTotalMillis = toMilliUnits(scTotalQty);
 
-      if (totalPcQty > scTotalQty + 0.0001) {
+      if (totalPcMillis > scTotalMillis) {
         throw new BadRequestException(
-          `Total Purchase Contract Quantity (${totalPcQty} MT) exceeds Sales Contract Quantity (${scTotalQty} MT).`,
+          `Total Purchase Contract Quantity (${totalPcQty} MT) exceeds Sales Contract Quantity (${fromMilliUnits(scTotalMillis)} MT).`,
         );
       }
 
@@ -352,24 +354,23 @@ export class PurchaseContractService {
 
       for (const currentPc of activePcs) {
         const pcQty = this.getPcQuantity(currentPc);
-        let remainingNeeded = Math.round(pcQty * 100) / 100;
+        let remainingNeededMillis = toMilliUnits(pcQty);
         const assignedShipmentIds: number[] = [];
 
         while (
-          remainingNeeded > 0.0001 &&
+          remainingNeededMillis > 0 &&
           shipmentIndex < salesShipments.length
         ) {
           const shipment = salesShipments[shipmentIndex];
-          const shipQty =
-            Math.round((Number(shipment.quantity) || 0) * 100) / 100;
+          const shipMillis = toMilliUnits(shipment.quantity);
 
-          if (shipQty <= 0) {
+          if (shipMillis <= 0) {
             shipmentIndex++;
             continue;
           }
 
           assignedShipmentIds.push(shipment.id);
-          remainingNeeded = Math.round((remainingNeeded - shipQty) * 100) / 100;
+          remainingNeededMillis -= shipMillis;
           shipmentIndex++;
         }
 
@@ -460,7 +461,7 @@ export class PurchaseContractService {
         (sum, item) => sum + (Number(item.quantity) || 0),
         0,
       );
-    const scTotalCents = toCentiUnits(scTotalQty);
+    const scTotalMillis = toMilliUnits(scTotalQty);
 
     const salesShipments = await this.salesShipmentModel.findAll({
       where: { salesContractId },
@@ -511,48 +512,48 @@ export class PurchaseContractService {
       ],
     });
 
-    let otherAllocatedCents = 0;
-    let precedingAllocatedCents = 0;
+    let otherAllocatedMillis = 0;
+    let precedingAllocatedMillis = 0;
     for (const other of otherPcs) {
-      const qtyCents = toCentiUnits(this.getPcQuantity(other));
-      otherAllocatedCents += qtyCents;
+      const qtyMillis = toMilliUnits(this.getPcQuantity(other));
+      otherAllocatedMillis += qtyMillis;
       if (
         excludePurchaseContractId == null ||
         other.id == null ||
         Number(other.id) < Number(excludePurchaseContractId)
       ) {
-        precedingAllocatedCents += qtyCents;
+        precedingAllocatedMillis += qtyMillis;
       }
     }
-    const otherAllocated = fromCentiUnits(otherAllocatedCents);
+    const otherAllocated = fromMilliUnits(otherAllocatedMillis);
+    const requestedMillis = toMilliUnits(requestedQty);
+    const totalMillis = otherAllocatedMillis + requestedMillis;
 
-    const totalQty =
-      Math.round((otherAllocated + requestedQty) * 10000) / 10000;
-    if (scTotalQty < totalQty - 0.0001) {
+    if (scTotalMillis < totalMillis) {
       const availableForThisPc = Math.max(
         0,
-        fromCentiUnits(scTotalCents - otherAllocatedCents),
+        fromMilliUnits(scTotalMillis - otherAllocatedMillis),
       );
       throw new BadRequestException(
-        `Total Purchase Contract Quantity (${Math.round((otherAllocated + requestedQty) * 100) / 100} MT) exceeds Sales Contract Quantity (${fromCentiUnits(scTotalCents)} MT). ` +
+        `Total Purchase Contract Quantity (${formatQuantityMt(fromMilliUnits(totalMillis))} MT) exceeds Sales Contract Quantity (${fromMilliUnits(scTotalMillis)} MT). ` +
           `Available: ${availableForThisPc} MT ` +
-          `(SC Total: ${fromCentiUnits(scTotalCents)} MT − Other Purchase Contracts: ${otherAllocated} MT).`,
+          `(SC Total: ${fromMilliUnits(scTotalMillis)} MT − Other Purchase Contracts: ${otherAllocated} MT).`,
       );
     }
 
     if (!isRailFreight && requestedQty > 0) {
-      const availableCents =
-        scTotalCents > 0
-          ? Math.max(0, scTotalCents - otherAllocatedCents)
+      const availableMillis =
+        scTotalMillis > 0
+          ? Math.max(0, scTotalMillis - otherAllocatedMillis)
           : undefined;
       const allowedValues = getAllowedPurchaseQuantities({
-        salesContractQty: fromCentiUnits(scTotalCents),
+        salesContractQty: fromMilliUnits(scTotalMillis),
         qtyPerCount,
         salesShipments,
-        precedingAllocated: fromCentiUnits(precedingAllocatedCents),
+        precedingAllocated: fromMilliUnits(precedingAllocatedMillis),
         maxAllowedForThisPc:
-          availableCents !== undefined
-            ? fromCentiUnits(availableCents)
+          availableMillis !== undefined
+            ? fromMilliUnits(availableMillis)
             : undefined,
         allowRemainder: false,
       });
@@ -625,14 +626,13 @@ export class PurchaseContractService {
         0,
       );
     }
-    let allocatedQty = 0;
+    let allocatedMillis = 0;
     for (const p of existingPcs) {
-      allocatedQty += this.getPcQuantity(p);
+      allocatedMillis += toMilliUnits(this.getPcQuantity(p));
     }
-    allocatedQty = Math.round(allocatedQty * 100) / 100;
     const remainingQty = Math.max(
       0,
-      Math.round((salesQty - allocatedQty) * 100) / 100,
+      fromMilliUnits(toMilliUnits(salesQty) - allocatedMillis),
     );
     const purchaseQty =
       requestedQuantity != null ? Number(requestedQuantity) : remainingQty;
