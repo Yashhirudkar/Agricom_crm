@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Op } from 'sequelize';
+import { UniqueConstraintError } from 'sequelize';
 import { EquipmentOption } from './equipment-option.model';
 import { measureStartupStep } from '../../common/startup-timing';
 import {
@@ -73,6 +73,20 @@ export const DEFAULT_EQUIPMENT_SEED: Record<string, string[]> = {
   ],
 };
 
+function normalizeOptionValue(category: string, value: string): string {
+  return category.toUpperCase() === 'TRUCK_CAPACITY'
+    ? normalizeTruckCapacity(value)
+    : value.trim();
+}
+
+function optionKey(
+  category: string,
+  value: string,
+  companyId?: number | null,
+): string {
+  return `${companyId ?? 'global'}:${category.trim().toUpperCase()}:${value.trim().toUpperCase()}`;
+}
+
 @Injectable()
 export class EquipmentOptionService implements OnModuleInit {
   constructor(
@@ -128,21 +142,28 @@ export class EquipmentOptionService implements OnModuleInit {
   private async normalizeExistingData(transaction: any) {
     try {
       const options = await this.equipmentOptionModel.findAll({
-        where: { category: 'TRUCK_CAPACITY' },
+        order: [
+          ['isActive', 'DESC'],
+          ['id', 'ASC'],
+        ],
         transaction,
       });
 
-      const seen = new Set<string>();
+      const seenOptions = new Set<string>();
+      const seenCapacities = new Set<string>();
       for (const opt of options) {
-        const norm = normalizeTruckCapacity(opt.value);
-        const key = canonicalCapacityKey(norm);
-        if (seen.has(key)) {
-          // Remove duplicate record
+        const category = opt.category.trim().toUpperCase();
+        const normalizedValue = normalizeOptionValue(category, opt.value);
+        const key = optionKey(category, normalizedValue, opt.companyId);
+        if (seenOptions.has(key)) {
           await opt.destroy({ transaction });
         } else {
-          seen.add(key);
-          if (opt.value !== norm) {
-            await opt.update({ value: norm }, { transaction });
+          seenOptions.add(key);
+          if (category === 'TRUCK_CAPACITY') {
+            seenCapacities.add(canonicalCapacityKey(normalizedValue));
+          }
+          if (opt.value !== normalizedValue) {
+            await opt.update({ value: normalizedValue }, { transaction });
           }
         }
       }
@@ -151,8 +172,8 @@ export class EquipmentOptionService implements OnModuleInit {
       for (let i = 0; i < DEFAULT_TRUCK_CAPACITIES.length; i++) {
         const defCap = DEFAULT_TRUCK_CAPACITIES[i];
         const key = canonicalCapacityKey(defCap);
-        if (!seen.has(key)) {
-          seen.add(key);
+        if (!seenCapacities.has(key)) {
+          seenCapacities.add(key);
           await this.equipmentOptionModel.create(
             {
               category: 'TRUCK_CAPACITY',
@@ -183,7 +204,8 @@ export class EquipmentOptionService implements OnModuleInit {
         }
       }
       // Ensure charge_date column exists in freight_quote_charges
-      await this.equipmentOptionModel.sequelize.query(`
+      await this.equipmentOptionModel.sequelize.query(
+        `
         DO $$
         BEGIN
           IF NOT EXISTS (
@@ -193,10 +215,15 @@ export class EquipmentOptionService implements OnModuleInit {
             ALTER TABLE freight_quote_charges ADD COLUMN charge_date DATE;
           END IF;
         END $$;
-      `, { transaction });
+      `,
+        { transaction },
+      );
     } catch (err) {
       // Best-effort cleanup during startup
-      console.warn('[EquipmentOptionService] Cleanup notice:', err?.message || err);
+      console.warn(
+        '[EquipmentOptionService] Cleanup notice:',
+        err?.message || err,
+      );
     }
   }
 
@@ -219,24 +246,18 @@ export class EquipmentOptionService implements OnModuleInit {
 
     const isTruckCapacityQuery =
       category && category.trim().toUpperCase() === 'TRUCK_CAPACITY';
-
-    // Normalize and deduplicate any TRUCK_CAPACITY records
-    const seenCapacities = new Set<string>();
+    const seenOptions = new Set<string>();
     const deduplicatedList: EquipmentOption[] = [];
 
     for (const item of list) {
-      if (item.category === 'TRUCK_CAPACITY') {
-        const norm = normalizeTruckCapacity(item.value);
-        const key = canonicalCapacityKey(norm);
-        if (seenCapacities.has(key)) {
-          continue; // drop duplicate
-        }
-        seenCapacities.add(key);
-        item.value = norm;
-        deduplicatedList.push(item);
-      } else {
-        deduplicatedList.push(item);
+      const normalizedValue = normalizeOptionValue(item.category, item.value);
+      const key = optionKey(item.category, normalizedValue, item.companyId);
+      if (seenOptions.has(key)) {
+        continue;
       }
+      seenOptions.add(key);
+      item.value = normalizedValue;
+      deduplicatedList.push(item);
     }
 
     if (isTruckCapacityQuery) {
@@ -257,26 +278,11 @@ export class EquipmentOptionService implements OnModuleInit {
     }
 
     const category = dto.category.trim().toUpperCase();
-    let value = dto.value.trim();
+    let value = normalizeOptionValue(category, dto.value);
 
     if (category === 'TRUCK_CAPACITY') {
-      value = normalizeTruckCapacity(value);
       if (!value) {
         throw new BadRequestException('A valid truck capacity is required');
-      }
-
-      // Check for duplicate normalized value within same category & company
-      const allCapacities = await this.equipmentOptionModel.findAll({
-        where: companyId ? { category, companyId } : { category },
-      });
-      const targetKey = canonicalCapacityKey(value);
-      const existing = allCapacities.find(
-        (opt) => canonicalCapacityKey(opt.value) === targetKey,
-      );
-
-      if (existing) {
-        // Requirement 4: If the normalized value already exists, do not create another record. Instead, select the existing one.
-        return existing;
       }
     } else {
       if (value.length > 100) {
@@ -284,23 +290,23 @@ export class EquipmentOptionService implements OnModuleInit {
           'Option value cannot exceed 100 characters',
         );
       }
+    }
 
-      // Case-insensitive duplicate check within same category
-      const whereCondition: any = {
-        category,
-        value: { [Op.iLike]: value },
-      };
-      if (companyId) {
-        whereCondition.companyId = companyId;
-      }
-
-      const existing = await this.equipmentOptionModel.findOne({
-        where: whereCondition,
-      });
-
-      if (existing) {
-        return existing;
-      }
+    const existingOptions = await this.equipmentOptionModel.findAll({
+      where: companyId ? { category, companyId } : { category },
+    });
+    const targetKey = optionKey(category, value, companyId);
+    const existing = existingOptions.find(
+      (option) =>
+        (option.companyId ?? null) === (companyId ?? null) &&
+        optionKey(
+          option.category,
+          normalizeOptionValue(option.category, option.value),
+          option.companyId,
+        ) === targetKey,
+    );
+    if (existing) {
+      return existing;
     }
 
     const maxOrderRes: any = await this.equipmentOptionModel.max(
@@ -312,12 +318,35 @@ export class EquipmentOptionService implements OnModuleInit {
     const displayOrder =
       (typeof maxOrderRes === 'number' ? maxOrderRes : 0) + 1;
 
-    return await this.equipmentOptionModel.create({
-      category,
-      value,
-      displayOrder,
-      isActive: true,
-      companyId,
-    });
+    try {
+      return await this.equipmentOptionModel.create({
+        category,
+        value,
+        displayOrder,
+        isActive: true,
+        companyId,
+      });
+    } catch (error) {
+      if (!(error instanceof UniqueConstraintError)) {
+        throw error;
+      }
+
+      const conflictingOptions = await this.equipmentOptionModel.findAll({
+        where: companyId ? { category, companyId } : { category },
+      });
+      const conflictingOption = conflictingOptions.find(
+        (option) =>
+          (option.companyId ?? null) === (companyId ?? null) &&
+          optionKey(
+            option.category,
+            normalizeOptionValue(option.category, option.value),
+            option.companyId,
+          ) === targetKey,
+      );
+      if (!conflictingOption) {
+        throw error;
+      }
+      return conflictingOption;
+    }
   }
 }

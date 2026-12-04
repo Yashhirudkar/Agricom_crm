@@ -38,6 +38,7 @@ import * as phase37 from './phase-37-three-decimal-quantities';
 import * as phase38 from './phase-38-packing-lists';
 import * as phase39 from './phase-39-shipment-selected-freight';
 import * as phase40 from './phase-40-structured-transport-destination';
+import * as phase41 from './phase-41-equipment-option-deduplication';
 
 export interface MigrationPhase {
   phase: string;
@@ -91,4 +92,5 @@ export const ALL_PHASES: MigrationPhase[] = [
   phase38,
   phase39,
   phase40,
+  phase41,
 ];

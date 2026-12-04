@@ -38,9 +38,14 @@ describe('EquipmentOptionService', () => {
   describe('create', () => {
     it('should normalize pure number capacity "22" to "22 MT" and save', async () => {
       mockModel.findAll.mockResolvedValue([]);
-      mockModel.create.mockImplementation((data) => Promise.resolve({ id: 101, ...data }));
+      mockModel.create.mockImplementation((data) =>
+        Promise.resolve({ id: 101, ...data }),
+      );
 
-      const res = await service.create({ category: 'TRUCK_CAPACITY', value: '22' });
+      const res = await service.create({
+        category: 'TRUCK_CAPACITY',
+        value: '22',
+      });
       expect(mockModel.create).toHaveBeenCalledWith(
         expect.objectContaining({
           category: 'TRUCK_CAPACITY',
@@ -52,7 +57,9 @@ describe('EquipmentOptionService', () => {
 
     it('should normalize "22 mt" or "22MT" to "22 MT"', async () => {
       mockModel.findAll.mockResolvedValue([]);
-      mockModel.create.mockImplementation((data) => Promise.resolve({ id: 102, ...data }));
+      mockModel.create.mockImplementation((data) =>
+        Promise.resolve({ id: 102, ...data }),
+      );
 
       await service.create({ category: 'TRUCK_CAPACITY', value: '22 mt' });
       expect(mockModel.create).toHaveBeenCalledWith(
@@ -64,24 +71,55 @@ describe('EquipmentOptionService', () => {
     });
 
     it('should NOT create duplicate when normalized value already exists, but return existing record', async () => {
-      const existingOption = { id: 5, category: 'TRUCK_CAPACITY', value: '22 MT' };
+      const existingOption = {
+        id: 5,
+        category: 'TRUCK_CAPACITY',
+        value: '22 MT',
+      };
       mockModel.findAll.mockResolvedValue([existingOption]);
 
       // Attempt to create "22" when "22 MT" exists
-      const res = await service.create({ category: 'TRUCK_CAPACITY', value: '22' });
+      const res = await service.create({
+        category: 'TRUCK_CAPACITY',
+        value: '22',
+      });
       expect(mockModel.create).not.toHaveBeenCalled();
       expect(res).toBe(existingOption);
       expect(res.value).toBe('22 MT');
     });
 
     it('should ignore case and extra spaces when checking duplicates', async () => {
-      const existingOption = { id: 5, category: 'TRUCK_CAPACITY', value: '22 MT' };
+      const existingOption = {
+        id: 5,
+        category: 'TRUCK_CAPACITY',
+        value: '22 MT',
+      };
       mockModel.findAll.mockResolvedValue([existingOption]);
 
       // Attempt to create "  22   mt  "
-      const res = await service.create({ category: 'TRUCK_CAPACITY', value: '  22   mt  ' });
+      const res = await service.create({
+        category: 'TRUCK_CAPACITY',
+        value: '  22   mt  ',
+      });
       expect(mockModel.create).not.toHaveBeenCalled();
       expect(res).toBe(existingOption);
+    });
+
+    it('should return an existing option instead of creating a case-insensitive duplicate', async () => {
+      const existingOption = {
+        id: 12,
+        category: 'CONTAINER_TYPE',
+        value: 'High Cube',
+      };
+      mockModel.findAll.mockResolvedValue([existingOption]);
+
+      const result = await service.create({
+        category: 'container_type',
+        value: ' high cube ',
+      });
+
+      expect(mockModel.create).not.toHaveBeenCalled();
+      expect(result).toBe(existingOption);
     });
   });
 
@@ -104,6 +142,21 @@ describe('EquipmentOptionService', () => {
         '40 MT',
       ]);
       expect(result.length).toBe(4);
+    });
+
+    it('should deduplicate non-capacity options regardless of case and surrounding whitespace', async () => {
+      mockModel.findAll.mockResolvedValue([
+        { id: 1, category: 'CONTAINER_TYPE', value: 'High Cube' },
+        { id: 2, category: 'CONTAINER_TYPE', value: ' high cube ' },
+        { id: 3, category: 'CONTAINER_TYPE', value: 'Reefer' },
+      ]);
+
+      const result = await service.findAll('CONTAINER_TYPE');
+
+      expect(result.map((option) => option.value)).toEqual([
+        'High Cube',
+        'Reefer',
+      ]);
     });
   });
 });
