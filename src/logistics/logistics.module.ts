@@ -16,7 +16,6 @@ import { MonthlyStockSection } from './models/monthly-stock-section.model';
 import { MonthlyStockSectionColumn } from './models/monthly-stock-section-column.model';
 import { MonthlyStockSectionRow } from './models/monthly-stock-section-row.model';
 import { MonthlyStockRowCell } from './models/monthly-stock-row-cell.model';
-import { TransportEnquiryHidden } from './models/transport-enquiry-hidden.model';
 
 import { Enquiry } from '../enquiries/models/enquiry.model';
 import { TransportDetail } from '../enquiries/models/transport-detail.model';
@@ -53,7 +52,6 @@ import { RbacModule } from '../rbac/modules/rbac.module';
       MonthlyStockSectionColumn,
       MonthlyStockSectionRow,
       MonthlyStockRowCell,
-      TransportEnquiryHidden,
       TransportDetail,
       Enquiry,
       SalesContract,

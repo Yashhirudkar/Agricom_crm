@@ -50,7 +50,6 @@ import { UpdateLogisticsStatusDto } from '../dto/update-logistics-status.dto';
 import { PartnerContact } from '../../masters/partner/partner-contact.model';
 import { PaymentTerm } from '../../masters/payment-term/payment-term.model';
 import { Company } from '../../companies/models/company.model';
-import { TransportEnquiryHidden } from '../models/transport-enquiry-hidden.model';
 import { formatLogisticsLocation } from '../utils/logistics-location.util';
 import { isTransportAllocationComplete } from '../utils/transport-allocation.util';
 import { assertCanModifyRecord } from '../../rbac/utils/finalization-lock.util';
@@ -93,8 +92,6 @@ export class LogisticsService {
     private readonly partnerModel: typeof Partner,
     @InjectModel(PartnerContact)
     private readonly partnerContactModel: typeof PartnerContact,
-    @InjectModel(TransportEnquiryHidden)
-    private readonly transportEnquiryHiddenModel: typeof TransportEnquiryHidden,
     private readonly attachmentsService: AttachmentsService,
     private readonly auditService: AuditService,
     private readonly sequelize: Sequelize,
@@ -268,14 +265,12 @@ export class LogisticsService {
   async findQueue(
     query: QueryLogisticsDto,
     companyId: number = 1,
-    userId?: number,
   ) {
     const {
       search,
       businessReference,
       mode,
       status,
-      hiddenOnly,
       tab,
       type,
       page = 1,
@@ -293,12 +288,8 @@ export class LogisticsService {
       normalizedTab === 'purchase contracts';
 
     if (isPurchaseContractsTab) {
-      return this.findPurchaseContractsQueue(query, companyId, userId);
+      return this.findPurchaseContractsQueue(query, companyId);
     }
-
-    const effectiveHiddenOnly =
-      hiddenOnly ||
-      normalizedTab === 'hidden';
 
     const effectiveStatus =
       normalizedTab === 'closed'
@@ -329,24 +320,6 @@ export class LogisticsService {
           { '$logistics.business_transaction_id$': transactionId },
         ],
       });
-    }
-
-    if (userId) {
-      const hiddenRows = await this.transportEnquiryHiddenModel.findAll({
-        where: { userId, companyId },
-        attributes: ['enquiryId'],
-        raw: true,
-      });
-      const hiddenEnquiryIds = hiddenRows.map((row: any) => row.enquiryId);
-      if (effectiveHiddenOnly) {
-        whereConditions.push({
-          id: { [Op.in]: hiddenEnquiryIds },
-        });
-      } else if (hiddenEnquiryIds.length > 0) {
-        whereConditions.push({ id: { [Op.notIn]: hiddenEnquiryIds } });
-      }
-    } else if (effectiveHiddenOnly) {
-      whereConditions.push({ id: { [Op.in]: [] } });
     }
 
     // ── Mode Filter (case-insensitive, null-safe) ─────────────────────────────
@@ -414,11 +387,11 @@ export class LogisticsService {
     // ── Logistics Status Filter (Active vs Closed) ────────────────────────────
     const terminalStatuses = LogisticsService.TERMINAL_LOGISTICS_STATUSES;
 
-    if (!effectiveHiddenOnly && effectiveStatus === 'Closed') {
+    if (effectiveStatus === 'Closed') {
       whereConditions.push({
         '$logistics.status$': { [Op.in]: terminalStatuses },
       });
-    } else if (!effectiveHiddenOnly && effectiveStatus === 'Active') {
+    } else if (effectiveStatus === 'Active') {
       whereConditions.push({
         [Op.or]: [
           { '$logistics.id$': null },
@@ -494,8 +467,6 @@ export class LogisticsService {
       ],
       distinct: true,
       subQuery: false,
-      limit: Number(limit),
-      offset: Number(offset),
       order,
     });
 
@@ -569,12 +540,15 @@ export class LogisticsService {
       }
     }
 
+    const total = queueRecords.length;
+
     return {
-      data: queueRecords,
-      total: queueRecords.length,
+      // Freight filtering expands enquiries into route rows, so paginate after expansion.
+      data: queueRecords.slice(offset, offset + Number(limit)),
+      total,
       page: Number(page),
       limit: Number(limit),
-      totalPages: Math.ceil(queueRecords.length / limit) || 1,
+      totalPages: Math.ceil(total / Number(limit)) || 1,
     };
   }
 
@@ -954,7 +928,6 @@ export class LogisticsService {
   async findPurchaseContractsQueue(
     query: QueryLogisticsDto,
     companyId: number = 1,
-    userId?: number,
   ) {
     const {
       search,
@@ -980,22 +953,6 @@ export class LogisticsService {
     const replacements: any = {
       companyId,
     };
-
-    // Filter out user-hidden enquiries if applicable
-    if (userId) {
-      const hiddenRows = await this.transportEnquiryHiddenModel.findAll({
-        where: { userId, companyId },
-        attributes: ['enquiryId'],
-        raw: true,
-      });
-      const hiddenEnquiryIds = hiddenRows.map((row: any) => row.enquiryId);
-      if (hiddenEnquiryIds.length > 0) {
-        whereConditions.push(
-          '(sc.enquiry_id IS NULL OR sc.enquiry_id NOT IN (:hiddenEnquiryIds))',
-        );
-        replacements.hiddenEnquiryIds = hiddenEnquiryIds;
-      }
-    }
 
     // 1. Business Reference filter
     if (businessReference && businessReference.trim()) {
@@ -1443,56 +1400,6 @@ export class LogisticsService {
 
       return plain;
     });
-  }
-
-  async hideEnquiryFromTransport(
-    enquiryId: string,
-    userId: number,
-    companyId: number,
-  ) {
-    if (!userId || !companyId) {
-      throw new BadRequestException(
-        'A signed-in user and active company are required.',
-      );
-    }
-
-    const cleanEnquiryId = enquiryId
-      ? String(enquiryId).split('_')[0]
-      : enquiryId;
-
-    const enquiry = await this.enquiryModel.findOne({
-      where: { id: cleanEnquiryId, companyId },
-      attributes: ['id'],
-    });
-    if (!enquiry) throw new NotFoundException('Enquiry not found');
-
-    await this.transportEnquiryHiddenModel.findOrCreate({
-      where: { userId, companyId, enquiryId: cleanEnquiryId },
-      defaults: { userId, companyId, enquiryId: cleanEnquiryId },
-    });
-
-    return { success: true };
-  }
-
-  async unhideEnquiryFromTransport(
-    enquiryId: string,
-    userId: number,
-    companyId: number,
-  ) {
-    if (!userId || !companyId) {
-      throw new BadRequestException(
-        'A signed-in user and active company are required.',
-      );
-    }
-
-    const cleanEnquiryId = enquiryId
-      ? String(enquiryId).split('_')[0]
-      : enquiryId;
-
-    await this.transportEnquiryHiddenModel.destroy({
-      where: { userId, companyId, enquiryId: cleanEnquiryId },
-    });
-    return { success: true };
   }
 
   /**

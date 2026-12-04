@@ -6,7 +6,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
   let mockSequelize: any;
   let mockQuoteModel: any;
   let mockShipmentModel: any;
-  let mockTransportEnquiryHiddenModel: any;
   let mockEnquiryModel: any;
 
   beforeEach(() => {
@@ -33,10 +32,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     };
     mockShipmentModel = { findAll: jest.fn().mockResolvedValue([]) };
 
-    mockTransportEnquiryHiddenModel = {
-      findAll: jest.fn().mockResolvedValue([]),
-    };
-
     mockEnquiryModel = {
       findAll: jest.fn().mockResolvedValue([
         { originZipCode: '560001', destinationZipCode: '86684' },
@@ -60,7 +55,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any, // attachmentModel
       {} as any, // partnerModel
       {} as any, // partnerContactModel
-      mockTransportEnquiryHiddenModel,
       {} as any, // attachmentsService
       {} as any, // auditService
       mockSequelize,
@@ -246,7 +240,10 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
 
     mockSequelize.query.mockResolvedValueOnce(mockRows);
 
-    const result = await service.findQueue({ tab: 'purchase-contracts', page: 1, limit: 10 }, 1, 12);
+    const result = await service.findQueue(
+      { tab: 'purchase-contracts', page: 1, limit: 10 },
+      1,
+    );
 
     expect(result.total).toBe(1);
     expect(result.data).toHaveLength(1);
@@ -318,6 +315,41 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     expect(result.data).toHaveLength(1);
     expect(result.data[0].createdByName).toBe('PRIYA SHARMA');
     expect(result.data[0].creator).toEqual({ id: 7, name: 'PRIYA SHARMA' });
+  });
+
+  it('paginates freight rows after filtering all matching enquiries', async () => {
+    const enquiryRows = Array.from({ length: 11 }, (_, index) => {
+      const plain = {
+        id: `enq-uuid-${index}`,
+        shipmentType: 'DAP',
+        freightRequired: true,
+        transportDetails: [],
+      };
+      return {
+        ...plain,
+        toJSON: jest.fn().mockReturnValue(plain),
+        setDataValue: jest.fn(),
+      };
+    });
+    mockEnquiryModel.findAndCountAll.mockResolvedValueOnce({
+      rows: enquiryRows,
+      count: 11,
+    });
+    mockSequelize.query.mockResolvedValueOnce([]);
+
+    const result = await service.findQueue({ page: 2, limit: 10 }, 1);
+    const options = mockEnquiryModel.findAndCountAll.mock.calls[0][0];
+
+    expect(options).not.toHaveProperty('limit');
+    expect(options).not.toHaveProperty('offset');
+    expect(result).toMatchObject({
+      page: 2,
+      limit: 10,
+      total: 11,
+      totalPages: 2,
+    });
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0].enquiryId).toBe('enq-uuid-10');
   });
 
   it('searches active enquiries by Business Reference in the unified search', async () => {
@@ -410,7 +442,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       mockSequelize,
@@ -448,7 +479,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       {
@@ -521,7 +551,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       {
@@ -585,7 +614,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       {
@@ -666,7 +694,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       {
@@ -735,7 +762,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       mockSequelize,
@@ -781,7 +807,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any,
       {} as any,
       {} as any,
-      mockTransportEnquiryHiddenModel,
       {} as any,
       {} as any,
       mockSequelize,
@@ -1009,7 +1034,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
         {} as any,
         {} as any,
         {} as any,
-        mockTransportEnquiryHiddenModel,
         {} as any,
         auditService as any,
         testSequelize,
@@ -1750,7 +1774,6 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
         {} as any,
         {} as any,
         {} as any,
-        mockTransportEnquiryHiddenModel,
         {} as any,
         { writeLog: jest.fn().mockResolvedValue(undefined) } as any,
         testSequelize,
