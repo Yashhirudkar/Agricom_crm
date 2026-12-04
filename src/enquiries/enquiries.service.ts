@@ -153,6 +153,11 @@ function getDestinationCountry(item: any): string {
   return chunks.length >= 2 ? chunks[chunks.length - 1] : '';
 }
 
+function requiresPodForShipment(incoterm: any): boolean {
+  const shipmentType = String(incoterm || '').trim().toUpperCase();
+  return shipmentType === 'FCL' || shipmentType === 'VESSEL';
+}
+
 function parseLegacyDestination(destination: any): {
   destinationCountry: string | null;
   destinationCity: string | null;
@@ -539,6 +544,19 @@ export class EnquiriesService {
         ) {
           throw new BadRequestException(
             `Transport Details row ${idx + 1} must contain Place of Loading (POL), Incoterm, and Destination.`,
+          );
+        }
+        if (!item.destinationCountry?.trim()) {
+          throw new BadRequestException(
+            `Transport Details row ${idx + 1} requires Destination Country.`,
+          );
+        }
+        if (
+          requiresPodForShipment(item.incoterm) &&
+          !item.destinationPlace?.trim()
+        ) {
+          throw new BadRequestException(
+            `Transport Details row ${idx + 1} requires POD for FCL or Vessel shipment.`,
           );
         }
       }
@@ -1159,6 +1177,19 @@ export class EnquiriesService {
             `Transport Details row ${idx + 1} must contain Place of Loading (POL) and Incoterm.`,
           );
         }
+        if (!item.destinationCountry?.trim()) {
+          throw new BadRequestException(
+            `Transport Details row ${idx + 1} requires Destination Country.`,
+          );
+        }
+        if (
+          requiresPodForShipment(item.incoterm) &&
+          !item.destinationPlace?.trim()
+        ) {
+          throw new BadRequestException(
+            `Transport Details row ${idx + 1} requires POD for FCL or Vessel shipment.`,
+          );
+        }
       }
     }
 
@@ -1478,6 +1509,19 @@ export class EnquiriesService {
       if (!item.origin?.trim() || !item.incoterm?.trim()) {
         throw new BadRequestException(
           `Transport Details row ${idx + 1} must contain Place of Loading (POL) and Incoterm.`,
+        );
+      }
+      if (!item.destinationCountry?.trim()) {
+        throw new BadRequestException(
+          `Transport Details row ${idx + 1} requires Destination Country.`,
+        );
+      }
+      if (
+        requiresPodForShipment(item.incoterm) &&
+        !item.destinationPlace?.trim()
+      ) {
+        throw new BadRequestException(
+          `Transport Details row ${idx + 1} requires POD for FCL or Vessel shipment.`,
         );
       }
     }
