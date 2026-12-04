@@ -85,9 +85,13 @@ export function extractUniqueSiblingShipmentIds(
  */
 export function stripRailSyncControlFields<T extends Record<string, any>>(
   dto: T,
-): Omit<T, 'syncWorkflowSource' | 'syncShipmentIds'> {
-  const { syncWorkflowSource: _sws, syncShipmentIds: _ssids, ...cleanDto } =
-    (dto || {}) as any;
+): Omit<T, 'syncWorkflowSource' | 'syncShipmentIds' | 'workflowSource'> {
+  const {
+    syncWorkflowSource: _sws,
+    syncShipmentIds: _ssids,
+    workflowSource: _ws,
+    ...cleanDto
+  } = (dto || {}) as any;
   return cleanDto;
 }
 

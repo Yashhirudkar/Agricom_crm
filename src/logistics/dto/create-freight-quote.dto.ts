@@ -234,6 +234,10 @@ export class CreateFreightQuoteDto {
 
   @IsOptional()
   @IsString()
+  workflowSource?: string;
+
+  @IsOptional()
+  @IsString()
   syncWorkflowSource?: string;
 
   @IsOptional()

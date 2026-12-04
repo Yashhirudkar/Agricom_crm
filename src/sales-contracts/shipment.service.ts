@@ -1753,6 +1753,7 @@ export class ShipmentService {
         json.freight = null;
         json.freightCurrency = null;
         json.freightDescription = null;
+        json.selectedFreightId = null;
       }
 
       json.systemReady = readiness.systemReady;
@@ -2608,6 +2609,7 @@ export class ShipmentService {
       json.freight = null;
       json.freightCurrency = null;
       json.freightDescription = null;
+      json.selectedFreightId = null;
     }
 
     const sc = json.salesContract || {};

@@ -79,6 +79,10 @@ export class CreateEnquiryDto {
 
   @IsOptional()
   @IsString()
+  destinationPlace?: string;
+
+  @IsOptional()
+  @IsString()
   originZipCode?: string;
 
   @IsOptional()

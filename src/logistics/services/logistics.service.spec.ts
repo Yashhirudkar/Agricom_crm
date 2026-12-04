@@ -5,6 +5,7 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
   let service: LogisticsService;
   let mockSequelize: any;
   let mockQuoteModel: any;
+  let mockShipmentModel: any;
   let mockTransportEnquiryHiddenModel: any;
   let mockEnquiryModel: any;
 
@@ -30,12 +31,17 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       findAll: jest.fn().mockResolvedValue([]),
       findAndCountAll: jest.fn().mockResolvedValue({ rows: [], count: 0 }),
     };
+    mockShipmentModel = { findAll: jest.fn().mockResolvedValue([]) };
 
     mockTransportEnquiryHiddenModel = {
       findAll: jest.fn().mockResolvedValue([]),
     };
 
     mockEnquiryModel = {
+      findAll: jest.fn().mockResolvedValue([
+        { originZipCode: '560001', destinationZipCode: '86684' },
+        { originZipCode: '560001', destinationZipCode: null },
+      ]),
       findAndCountAll: jest.fn().mockResolvedValue({ rows: [], count: 0 }),
       count: jest.fn().mockResolvedValue(0),
       update: jest.fn().mockResolvedValue([0]),
@@ -50,7 +56,7 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       {} as any, // logisticsRouteModel
       mockEnquiryModel,
       {} as any, // salesContractModel
-      {} as any, // shipmentModel
+      mockShipmentModel,
       {} as any, // attachmentModel
       {} as any, // partnerModel
       {} as any, // partnerContactModel
@@ -63,7 +69,7 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
     );
   });
 
-  it('builds location filter options only from saved direct quote routes', async () => {
+  it('builds location filter options from saved quote routes and enquiry locations', async () => {
     mockQuoteModel.findAll.mockResolvedValue([
       {
         origin: '',
@@ -86,6 +92,18 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
             destination: 'HAMBURG, HAMBURG, GERMANY',
           },
         ],
+        logistics: {
+          enquiry: {
+            originCountryId: 'INDIA',
+            originCity: 'MUMBAI',
+            originPort: 'JNPT',
+            originZipCode: '400001',
+            destinationCountry: 'INDIA',
+            destinationCity: 'DELHI',
+            destinationPort: 'ICD',
+            destinationZipCode: '110001',
+          },
+        },
       },
     ]);
 
@@ -96,17 +114,20 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
           { portName: 'CHINGIRLAU', cityName: '', countryName: 'KAZAKHSTAN' },
           { portName: '', cityName: 'TOBOL VILLAGE', countryName: 'KAZAKHSTAN' },
           { portName: 'ALMATY PORT', cityName: 'ALMATY', countryName: 'KAZAKHSTAN' },
+          { portName: 'JNPT', cityName: 'MUMBAI', countryName: 'INDIA' },
         ],
         destination: [
           { portName: '', cityName: '', countryName: 'GERMANY' },
           { portName: 'PESSENBURGHEIM', cityName: '', countryName: 'GERMANY' },
           { portName: '', cityName: 'KARAGANDA', countryName: 'KAZAKHSTAN' },
           { portName: 'HAMBURG', cityName: 'HAMBURG', countryName: 'GERMANY' },
+          { portName: 'ICD', cityName: 'DELHI', countryName: 'INDIA' },
         ],
+        zipCodes: ['110001', '400001', '86684'],
       },
     });
     expect(mockQuoteModel.findAll).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { companyId: 7, isDirect: true } }),
+      expect.objectContaining({ where: { companyId: 7 } }),
     );
   });
 
@@ -129,6 +150,32 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       'businessTransaction.business_reference',
     );
     expect(businessReferenceCondition.logic[Op.iLike]).toBe('%86684%'    );
+  });
+
+  it('applies city-only and ZIP selections as independent AND filters', async () => {
+    await service.getAllFreightQuotes(
+      { originCity: 'Mumbai', zipCode: '560001' },
+      1,
+    );
+
+    const conditions =
+      mockQuoteModel.findAndCountAll.mock.calls[0][0].where[Op.and];
+    const cityCondition = conditions.find((condition: any) =>
+      condition[Op.or]?.some((branch: any) =>
+        branch[Op.and]?.some(
+          (term: any) => '$logistics.enquiry.origin_city$' in term,
+        ),
+      ),
+    );
+    const zipCondition = conditions.find((condition: any) =>
+      condition[Op.or]?.some(
+        (term: any) => '$logistics.enquiry.origin_zip_code$' in term,
+      ),
+    );
+
+    expect(cityCondition).toBeDefined();
+    expect(zipCondition).toBeDefined();
+    expect(cityCondition).not.toBe(zipCondition);
   });
 
   it('loads collection associations separately for quote listing pagination', async () => {
@@ -1286,6 +1333,50 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
   });
 
   describe('findFreightConfirmationQueue', () => {
+    it('includes the average of confirmed shipment freight beside targeted freight data', async () => {
+      const enquiryRow = {
+        toJSON: jest.fn().mockReturnValue({
+          id: 'enq-uuid-48',
+          businessTransactionId: 7,
+          businessTransaction: { id: 7, businessReference: 'BR-7' },
+          freightAmount: '2000.0000',
+          freightCurrency: 'EUR',
+          logistics: null,
+        }),
+      };
+      mockEnquiryModel.findAndCountAll.mockResolvedValueOnce({
+        rows: [enquiryRow],
+        count: 1,
+      });
+      mockShipmentModel.findAll.mockResolvedValueOnce([
+        { id: 101, businessTransactionId: 7, freightCurrency: 'EUR' },
+        { id: 102, businessTransactionId: 7, freightCurrency: 'EUR' },
+        { id: 103, businessTransactionId: 7, freightCurrency: null },
+        { id: 104, businessTransactionId: 7, freightCurrency: null },
+      ]);
+      mockQuoteModel.findAll.mockResolvedValueOnce([
+        { id: 13, shipmentId: 101, businessTransactionId: 7, freightAmount: 2000, currency: 'EUR' },
+        { id: 12, shipmentId: 101, businessTransactionId: 7, freightAmount: 9999, currency: 'EUR' },
+        { id: 11, shipmentId: 102, businessTransactionId: 7, freightAmount: 2400, currency: 'EUR' },
+      ]);
+
+      const result = await service.findFreightConfirmationQueue(
+        { page: 1, limit: 10 },
+        1,
+      );
+
+      expect(result.data[0].confirmedFreight).toBe(2200);
+      expect(result.data[0].confirmedFreightCurrency).toBe('EUR');
+      expect(mockQuoteModel.findAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            isPreferred: true,
+            shipmentId: { [Op.ne]: null },
+          }),
+        }),
+      );
+    });
+
     it('queries only confirmed enquiries with freight amount and shipment units and maps them cleanly', async () => {
       const enquiryRow = {
         toJSON: jest.fn().mockReturnValue({
@@ -1345,6 +1436,78 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       expect(result.data[0].truckCount).toBe(5);
       expect(result.data[0].origin).toBe('Almaty');
       expect(result.data[0].destination).toBe('Urumqi');
+    });
+
+    describe('setPreferredQuote', () => {
+      it('persists the selected quote ID on the logistics record', async () => {
+        const transaction = {};
+        const quote = {
+          id: 501,
+          logisticsId: 9,
+          shipmentId: 99,
+          quoteNumber: 'FQ/2026/000501',
+          isPreferred: false,
+          oneTimeCompletedEditUsed: false,
+          totalAmount: 2000,
+          freightAmount: 2000,
+          update: jest.fn().mockResolvedValue(undefined),
+        };
+        const shipment = {
+          id: 99,
+          update: jest.fn().mockResolvedValue(undefined),
+        };
+        const savedLogistics = {
+          id: 9,
+          status: 'Pending',
+          selectedFreightId: null,
+        };
+        const logisticsModel = {
+          findByPk: jest.fn().mockResolvedValue(savedLogistics),
+          update: jest.fn().mockImplementation(async (values) => {
+            Object.assign(savedLogistics, values);
+            return [1];
+          }),
+        };
+        const quoteModel = {
+          findOne: jest.fn().mockResolvedValue(quote),
+          count: jest.fn().mockResolvedValue(0),
+          update: jest.fn().mockResolvedValue([1]),
+        };
+        Object.assign(service as any, {
+          logisticsModel,
+          quoteModel,
+          shipmentModel: { findByPk: jest.fn().mockResolvedValue(shipment) },
+          readinessService: {
+            evaluate: jest.fn().mockResolvedValue({ freightRequired: true }),
+          },
+          sequelize: {
+            transaction: jest.fn((callback) => callback(transaction)),
+          },
+          auditService: { writeLog: jest.fn().mockResolvedValue(undefined) },
+        });
+
+        const result = await service.setPreferredQuote(
+          9,
+          501,
+          { userId: 7 },
+          1,
+          99,
+        );
+
+        expect(quote.update).toHaveBeenCalledWith(
+          { isPreferred: true, isRejected: false },
+          { transaction },
+        );
+        expect(logisticsModel.update).toHaveBeenCalledWith(
+          {
+            selectedFreightId: 501,
+            status: 'Preferred Quote Selected',
+            updatedBy: 7,
+          },
+          { where: { id: 9 }, transaction },
+        );
+        expect(result.selectedFreightId).toBe(501);
+      });
     });
 
     it('supports search filtering in findFreightConfirmationQueue', async () => {
@@ -1408,6 +1571,331 @@ describe('LogisticsService - Purchase Contracts Queue & Tab Routing', () => {
       mockEnquiryModel.count.mockResolvedValueOnce(0);
       const statusAfter = await service.getFreightConfirmationUnreadStatus(1);
       expect(statusAfter).toEqual({ hasNew: false, unviewedCount: 0 });
+    });
+  });
+
+  describe('Shipments Management Single-Quote Auto-Preferred Lifecycle', () => {
+    const buildAutoPrefHarness = () => {
+      const shipmentRecord: any = {
+        id: 201,
+        companyId: 1,
+        salesContractId: 50,
+        logisticsId: 9,
+        selectedFreightId: null,
+        shipmentNo: 1,
+        shipmentReference: 'SHP-201',
+        freight: null,
+        freightAllocationStatus: 'No',
+        status: 'Scheduled',
+        salesContract: {
+          id: 50,
+          enquiryId: '00000000-0000-0000-0000-000000000201',
+          originTransportMode: 'Road',
+          shipmentType: { code: 'CIF' },
+        },
+        update: jest.fn(function (vals: any) {
+          Object.assign(this, vals);
+          return Promise.resolve(this);
+        }),
+      };
+
+      const logisticsRecord: any = {
+        id: 9,
+        enquiryId: '00000000-0000-0000-0000-000000000201',
+        purchaseContractId: 80,
+        businessTransactionId: 700,
+        selectedFreightId: null,
+        status: 'Pending',
+        isViewed: true,
+        setDataValue: jest.fn(),
+        update: jest.fn(function (vals: any) {
+          Object.assign(this, vals);
+          return Promise.resolve(this);
+        }),
+      };
+
+      const quoteStore: any[] = [];
+      let quoteSeq = 900;
+      let fqSeq = 100;
+
+      const makeQuoteObj = (data: any) => {
+        const obj: any = {
+          isPreferred: false,
+          isAutoPreferred: false,
+          isRejected: false,
+          oneTimeCompletedEditUsed: false,
+          ...data,
+          update: jest.fn(function (vals: any) {
+            Object.assign(this, vals);
+            return Promise.resolve(this);
+          }),
+          destroy: jest.fn(function () {
+            const idx = quoteStore.findIndex((q) => q.id === this.id);
+            if (idx >= 0) quoteStore.splice(idx, 1);
+            return Promise.resolve(undefined);
+          }),
+          changed: jest.fn(),
+          toJSON() {
+            const { update: _u, destroy: _d, changed: _c, toJSON: _t, ...rest } = this;
+            return { ...rest };
+          },
+        };
+        return obj;
+      };
+
+      const quoteModel = {
+        create: jest.fn((data: any) => {
+          const rec = makeQuoteObj({ id: ++quoteSeq, ...data });
+          quoteStore.push(rec);
+          return Promise.resolve(rec);
+        }),
+        findByPk: jest.fn((id: number) =>
+          Promise.resolve(quoteStore.find((q) => q.id === Number(id)) || null),
+        ),
+        findOne: jest.fn(({ where }: any) => {
+          const found = quoteStore.find((q) => {
+            if (where.id != null && Number(q.id) !== Number(where.id)) return false;
+            if (where.logisticsId != null && Number(q.logisticsId) !== Number(where.logisticsId)) return false;
+            if (where.shipmentId != null && Number(q.shipmentId) !== Number(where.shipmentId)) return false;
+            return true;
+          });
+          return Promise.resolve(found || null);
+        }),
+        findAll: jest.fn(({ where }: any = {}) => {
+          const rows = quoteStore.filter((q) => {
+            if (where?.shipmentId != null && Number(q.shipmentId) !== Number(where.shipmentId)) {
+              return false;
+            }
+            return true;
+          });
+          return Promise.resolve(rows);
+        }),
+        count: jest.fn(({ where }: any = {}) => {
+          const rows = quoteStore.filter((q) => {
+            if (where?.shipmentId != null && Number(q.shipmentId) !== Number(where.shipmentId)) return false;
+            if (where?.logisticsId != null && Number(q.logisticsId) !== Number(where.logisticsId)) return false;
+            if (where?.isPreferred !== undefined && Boolean(q.isPreferred) !== Boolean(where.isPreferred)) return false;
+            if (where?.isRejected !== undefined && Boolean(q.isRejected) !== Boolean(where.isRejected)) return false;
+            if (where?.id?.[Op.ne] != null && Number(q.id) === Number(where.id[Op.ne])) return false;
+            return true;
+          });
+          return Promise.resolve(rows.length);
+        }),
+        update: jest.fn((vals: any, { where }: any) => {
+          for (const q of quoteStore) {
+            if (where?.id != null && typeof where.id !== 'object' && Number(q.id) !== Number(where.id)) continue;
+            if (where?.id?.[Op.ne] != null && Number(q.id) === Number(where.id[Op.ne])) continue;
+            if (where?.shipmentId != null && Number(q.shipmentId) !== Number(where.shipmentId)) continue;
+            Object.assign(q, vals);
+          }
+          return Promise.resolve([1]);
+        }),
+      };
+
+      const logisticsModel = {
+        findByPk: jest.fn(() => Promise.resolve(logisticsRecord)),
+        findOne: jest.fn(() => Promise.resolve(logisticsRecord)),
+        update: jest.fn((vals: any) => {
+          Object.assign(logisticsRecord, vals);
+          return Promise.resolve([1]);
+        }),
+      };
+
+      const shipmentModel = {
+        findByPk: jest.fn((id: number) =>
+          Promise.resolve(Number(id) === 201 ? shipmentRecord : null),
+        ),
+        findOne: jest.fn().mockResolvedValue(shipmentRecord),
+        findAll: jest.fn().mockResolvedValue([shipmentRecord]),
+      };
+
+      const testSequelize: any = {
+        models: { ShipmentType: {} },
+        transaction: jest.fn((cb: any) => cb({ id: 'tx' })),
+        query: jest.fn((sql: string) => {
+          if (sql.includes("nextval('freight_quotes_no_seq')")) {
+            fqSeq += 1;
+            return Promise.resolve([{ nextval: String(fqSeq) }]);
+          }
+          return Promise.resolve([]);
+        }),
+      };
+
+      const localService = new LogisticsService(
+        logisticsModel as any,
+        quoteModel as any,
+        {} as any,
+        { bulkCreate: jest.fn().mockResolvedValue([]), findAll: jest.fn().mockResolvedValue([]), destroy: jest.fn() } as any,
+        { create: jest.fn(), destroy: jest.fn() } as any,
+        { findAll: jest.fn().mockResolvedValue([]) } as any,
+        {
+          findOne: jest.fn().mockResolvedValue({
+            id: '00000000-0000-0000-0000-000000000201',
+            businessTransactionId: 700,
+            transportDetails: [],
+            setDataValue: jest.fn(),
+          }),
+        } as any,
+        {
+          findOne: jest.fn().mockResolvedValue({
+            id: 50,
+            contractNumber: 'SC-50',
+            businessTransactionId: 700,
+            buyer: { entityName: 'Buyer' },
+            seller: { entityName: 'Seller' },
+            toJSON: () => ({ id: 50 }),
+          }),
+        } as any,
+        shipmentModel as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        mockTransportEnquiryHiddenModel,
+        {} as any,
+        { writeLog: jest.fn().mockResolvedValue(undefined) } as any,
+        testSequelize,
+        {} as any,
+        {
+          evaluate: jest.fn().mockImplementation(() =>
+            Promise.resolve({
+              freightRequired: true,
+              cargoReady: true,
+              freightReady: quoteStore.length > 0,
+              freightAllocationStatus: quoteStore.length > 0 ? 'Yes' : 'No',
+              readyForShipment: quoteStore.length > 0,
+              reasons: [],
+            }),
+          ),
+          evaluateBatch: jest.fn(),
+        } as any,
+        { findByPk: jest.fn().mockResolvedValue(null), findOne: jest.fn().mockResolvedValue(null) } as any,
+      );
+
+      return {
+        localService,
+        shipmentRecord,
+        logisticsRecord,
+        quoteStore,
+      };
+    };
+
+    it('auto-selects a single Freight Quote as Preferred in Shipments Management, clears auto-preferred when a 2nd quote is added, and re-applies on delete', async () => {
+      const { localService, shipmentRecord, logisticsRecord, quoteStore } =
+        buildAutoPrefHarness();
+
+      // 1. Create 1st quote from Shipments Management
+      const q1: any = await localService.createFreightQuote(
+        9,
+        {
+          shipmentId: 201,
+          quoteDate: '2026-12-04',
+          currency: 'USD',
+          transitDays: 4,
+          validityDate: '2026-12-20',
+          charges: [{ chargeName: 'Line Haul', amount: 1200, displayOrder: 1 }],
+          workflowSource: 'shipments_management',
+        } as any,
+        { userId: 7 },
+        1,
+      );
+
+      expect(q1.isPreferred).toBe(true);
+      expect(q1.isAutoPreferred).toBe(true);
+      expect(shipmentRecord.selectedFreightId).toBe(q1.id);
+      expect(shipmentRecord.freight).toBe(1200);
+      expect(shipmentRecord.freightAllocationStatus).toBe('Yes');
+      expect(logisticsRecord.selectedFreightId).toBe(q1.id);
+      expect(logisticsRecord.status).toBe('Preferred Quote Selected');
+
+      // Workspace API returns Preferred state with from='shipments'
+      const ws1 = await localService.getShipmentWorkspace(201, { companyId: 1 }, 1, 'shipments');
+      expect(ws1.shipments[0].selectedFreightId).toBe(q1.id);
+      expect(ws1.shipments[0].isPreferred).toBe(true);
+      expect(ws1.shipments[0].preferredQuote?.id).toBe(q1.id);
+
+      // 2. Create 2nd quote from Shipments Management -> removes automatic Preferred
+      const q2: any = await localService.createFreightQuote(
+        9,
+        {
+          shipmentId: 201,
+          quoteDate: '2026-12-04',
+          currency: 'USD',
+          transitDays: 5,
+          validityDate: '2026-12-22',
+          charges: [{ chargeName: 'Line Haul', amount: 1450, displayOrder: 1 }],
+          workflowSource: 'shipments_management',
+        } as any,
+        { userId: 7 },
+        1,
+      );
+
+      expect(quoteStore).toHaveLength(2);
+      expect(quoteStore.every((q) => q.isPreferred === false)).toBe(true);
+      expect(quoteStore.every((q) => q.isAutoPreferred === false)).toBe(true);
+      expect(shipmentRecord.selectedFreightId).toBeNull();
+      expect(shipmentRecord.freight).toBeNull();
+      expect(logisticsRecord.selectedFreightId).toBeNull();
+      expect(logisticsRecord.status).toBe('Quotes Received');
+
+      // 3. Delete 2nd quote -> remaining single quote becomes auto-preferred
+      await localService.deleteFreightQuote(9, q2.id, { userId: 7 }, 1, 201, undefined, 'shipments');
+      expect(quoteStore).toHaveLength(1);
+      expect(quoteStore[0].id).toBe(q1.id);
+      expect(quoteStore[0].isPreferred).toBe(true);
+      expect(quoteStore[0].isAutoPreferred).toBe(true);
+      expect(shipmentRecord.selectedFreightId).toBe(q1.id);
+      expect(shipmentRecord.freight).toBe(1200);
+      expect(logisticsRecord.selectedFreightId).toBe(q1.id);
+
+      // 4. Delete the remaining auto-preferred quote -> no Preferred remains
+      await localService.deleteFreightQuote(9, q1.id, { userId: 7 }, 1, 201, undefined, 'shipments');
+      expect(quoteStore).toHaveLength(0);
+      expect(shipmentRecord.selectedFreightId).toBeNull();
+      expect(shipmentRecord.freight).toBeNull();
+      expect(shipmentRecord.freightAllocationStatus).toBe('No');
+      expect(logisticsRecord.selectedFreightId).toBeNull();
+      expect(logisticsRecord.status).toBe('Pending');
+    });
+
+    it('reconciles an existing un-selected single quote when loaded from Shipments Management, and does NOT auto-select outside Shipments Management', async () => {
+      const { localService, shipmentRecord, logisticsRecord, quoteStore } =
+        buildAutoPrefHarness();
+
+      // Quote created outside Shipments Management (no workflowSource) -> stays un-preferred
+      const qDirect: any = await localService.createFreightQuote(
+        9,
+        {
+          shipmentId: 201,
+          quoteDate: '2026-12-04',
+          currency: 'USD',
+          transitDays: 3,
+          validityDate: '2026-12-20',
+          charges: [{ chargeName: 'Line Haul', amount: 950, displayOrder: 1 }],
+        } as any,
+        { userId: 7 },
+        1,
+      );
+
+      expect(qDirect.isPreferred).toBe(false);
+      expect(shipmentRecord.selectedFreightId).toBeNull();
+      expect(logisticsRecord.selectedFreightId).toBeNull();
+
+      // Loading Transport Workspace directly (without from='shipments') does NOT auto-select
+      const wsDirect = await localService.getShipmentWorkspace(201, { companyId: 1 }, 1);
+      expect(wsDirect.shipments[0].selectedFreightId).toBeNull();
+      expect(wsDirect.shipments[0].preferredQuote).toBeNull();
+      expect(quoteStore[0].isPreferred).toBe(false);
+
+      // Loading from Shipments Management (from='shipments') DOES auto-select and persist
+      const wsShipments = await localService.getShipmentWorkspace(201, { companyId: 1 }, 1, 'shipments');
+      expect(wsShipments.shipments[0].selectedFreightId).toBe(qDirect.id);
+      expect(wsShipments.shipments[0].isPreferred).toBe(true);
+      expect(wsShipments.shipments[0].preferredQuote?.id).toBe(qDirect.id);
+      expect(quoteStore[0].isPreferred).toBe(true);
+      expect(quoteStore[0].isAutoPreferred).toBe(true);
+      expect(shipmentRecord.selectedFreightId).toBe(qDirect.id);
+      expect(shipmentRecord.freight).toBe(950);
+      expect(logisticsRecord.selectedFreightId).toBe(qDirect.id);
     });
   });
 });

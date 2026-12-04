@@ -58,6 +58,17 @@ export class SalesContractShipment extends BusinessReferenceEntity<SalesContract
   @BelongsTo(() => Logistics)
   declare logistics: Logistics;
 
+  @ForeignKey(() => FreightQuote)
+  @AllowNull(true)
+  @Column({ field: 'selected_freight_id', type: DataType.INTEGER })
+  declare selectedFreightId: number | null;
+
+  @BelongsTo(() => FreightQuote, {
+    foreignKey: 'selectedFreightId',
+    constraints: false,
+  })
+  declare selectedFreight: FreightQuote;
+
   @ForeignKey(() => SalesContract)
   @AllowNull(false)
   @Column({ field: 'sales_contract_id', type: DataType.INTEGER })

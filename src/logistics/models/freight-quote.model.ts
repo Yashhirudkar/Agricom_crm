@@ -240,6 +240,11 @@ export class FreightQuote extends BusinessReferenceEntity<FreightQuote> {
 
   @AllowNull(false)
   @Default(false)
+  @Column({ field: 'is_auto_preferred', type: DataType.BOOLEAN })
+  declare isAutoPreferred: boolean;
+
+  @AllowNull(false)
+  @Default(false)
   @Column({ field: 'is_rejected', type: DataType.BOOLEAN })
   declare isRejected: boolean;
 

@@ -123,6 +123,52 @@ function getDestinationCountry(item: any): string {
   return chunks.length >= 2 ? chunks[chunks.length - 1] : '';
 }
 
+function parseLegacyDestination(destination: any): {
+  destinationCountry: string | null;
+  destinationCity: string | null;
+  destinationPlace: string | null;
+  destinationZipCode: string | null;
+} {
+  const raw = String(destination || '').trim();
+  if (!raw) {
+    return {
+      destinationCountry: null,
+      destinationCity: null,
+      destinationPlace: null,
+      destinationZipCode: null,
+    };
+  }
+
+  const [locationPart, zipPart] = raw.split(/\s+-\s+/);
+  const chunks = locationPart
+    .split(',')
+    .map((chunk) => chunk.trim())
+    .filter(Boolean);
+
+  if (chunks.length >= 3) {
+    return {
+      destinationPlace: chunks[0],
+      destinationCity: chunks[1],
+      destinationCountry: chunks.slice(2).join(', '),
+      destinationZipCode: zipPart?.trim() || null,
+    };
+  }
+  if (chunks.length === 2) {
+    return {
+      destinationPlace: null,
+      destinationCity: chunks[0],
+      destinationCountry: chunks[1],
+      destinationZipCode: zipPart?.trim() || null,
+    };
+  }
+  return {
+    destinationPlace: chunks[0] || null,
+    destinationCity: null,
+    destinationCountry: null,
+    destinationZipCode: zipPart?.trim() || null,
+  };
+}
+
 @Injectable()
 export class EnquiriesService {
   private readonly logger = new Logger(EnquiriesService.name);
@@ -557,7 +603,14 @@ export class EnquiriesService {
           sequence: td.sequence != null ? td.sequence : index + 1,
           origin: td.origin.trim(),
           incoterm: td.incoterm.trim(),
-          destination: td.destination.trim(),
+          destination: [td.destinationPlace, td.destinationCity, td.destinationCountry]
+            .filter(Boolean)
+            .join(', ')
+            .toUpperCase(),
+          destinationCountry: td.destinationCountry?.trim() || null,
+          destinationCity: td.destinationCity?.trim() || null,
+          destinationPlace: td.destinationPlace?.trim() || null,
+          destinationZipCode: td.destinationZipCode?.trim() || null,
           freightRequired: isFreightRequiredForIncoterm(td.incoterm),
         }));
         await this.transportDetailModel.bulkCreate(detailsToCreate, { transaction });
@@ -869,7 +922,7 @@ export class EnquiriesService {
       originCountryId: row.originCountryId,
       purity: row.purity,
       packingName: row.packingType?.name,
-      podName: row.podPort,
+      podName: row.destinationPort || row.podPort || null,
       shipmentType: row.shipmentType,
       quantity: row.quantity != null ? +row.quantity : null,
       shipmentDate: row.shipmentDate,
@@ -891,6 +944,7 @@ export class EnquiriesService {
       destinationCountry: row.destinationCountry,
       destinationState: row.destinationState,
       destinationCity: row.destinationCity,
+      destinationPlace: row.destinationPlace ?? null,
       originZipCode: row.originZipCode,
       destinationZipCode: row.destinationZipCode,
       originStationCode: row.originStationCode,
@@ -906,21 +960,30 @@ export class EnquiriesService {
       bidType: row.bidType || 'TARGET',
       note: row.note || null,
       transportDetails: (row.transportDetails && row.transportDetails.length > 0)
-        ? row.transportDetails.map((td: any) => ({
-            id: td.id,
-            sequence: td.sequence,
-            origin: td.origin,
-            incoterm: td.incoterm,
-            destination: td.destination,
-            freightRequired: isFreightRequiredForIncoterm(td.incoterm),
-          }))
+        ? row.transportDetails.map((td: any) => {
+            const legacyDestination = parseLegacyDestination(td.destination);
+            return {
+              id: td.id,
+              sequence: td.sequence,
+              origin: td.origin,
+              incoterm: td.incoterm,
+              destinationCountry: td.destinationCountry?.trim() || legacyDestination.destinationCountry,
+              destinationCity: td.destinationCity?.trim() || legacyDestination.destinationCity,
+              destinationPlace: td.destinationPlace?.trim() || legacyDestination.destinationPlace,
+              destinationZipCode: td.destinationZipCode?.trim() || legacyDestination.destinationZipCode,
+              freightRequired: isFreightRequiredForIncoterm(td.incoterm),
+            };
+          })
         : (row.destinationCountry || row.destinationPort || row.destinationCity)
         ? [
             {
               sequence: 1,
               origin: row.originPort || row.originCity || row.originCountryId || '',
               incoterm: row.shipmentType || '',
-              destination: row.destinationCountry || row.destinationPort || row.destinationCity,
+              destinationCountry: row.destinationCountry || null,
+              destinationCity: row.destinationCity || null,
+              destinationPlace: row.destinationPlace || row.destinationPort || null,
+              destinationZipCode: row.destinationZipCode || null,
               freightRequired: isFreightRequiredForIncoterm(row.shipmentType || ''),
             },
           ]
@@ -1131,7 +1194,14 @@ export class EnquiriesService {
             sequence: td.sequence != null ? td.sequence : index + 1,
             origin: td.origin.trim(),
             incoterm: td.incoterm.trim(),
-            destination: td.destination.trim(),
+            destination: [td.destinationPlace, td.destinationCity, td.destinationCountry]
+              .filter(Boolean)
+              .join(', ')
+              .toUpperCase(),
+            destinationCountry: td.destinationCountry?.trim() || null,
+            destinationCity: td.destinationCity?.trim() || null,
+            destinationPlace: td.destinationPlace?.trim() || null,
+            destinationZipCode: td.destinationZipCode?.trim() || null,
             freightRequired: isFreightRequiredForIncoterm(td.incoterm),
           }));
           await this.transportDetailModel.bulkCreate(detailsToCreate, { transaction });
@@ -1357,7 +1427,14 @@ export class EnquiriesService {
           sequence: td.sequence != null ? td.sequence : index + 1,
           origin: td.origin.trim(),
           incoterm: td.incoterm.trim(),
-          destination: td.destination.trim(),
+          destination: [td.destinationPlace, td.destinationCity, td.destinationCountry]
+            .filter(Boolean)
+            .join(', ')
+            .toUpperCase() || td.destination?.trim() || '',
+          destinationCountry: td.destinationCountry?.trim() || null,
+          destinationCity: td.destinationCity?.trim() || null,
+          destinationPlace: td.destinationPlace?.trim() || null,
+          destinationZipCode: td.destinationZipCode?.trim() || null,
           freightRequired: isFreightRequiredForIncoterm(td.incoterm),
         }));
         await this.transportDetailModel.bulkCreate(toCreate, { transaction });

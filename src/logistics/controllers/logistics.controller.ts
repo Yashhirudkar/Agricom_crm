@@ -184,6 +184,7 @@ export class LogisticsController {
     @Param('enquiryId') enquiryId: string,
     @Req() req: any,
     @Query('shipmentId') shipmentIdQuery?: string,
+    @Query('from') from?: string,
   ) {
     const companyId = req.user?.companyId;
     const shipmentId = shipmentIdQuery ? Number(shipmentIdQuery) : undefined;
@@ -193,7 +194,7 @@ export class LogisticsController {
     ) {
       throw new BadRequestException('shipmentId must be a positive integer');
     }
-    return this.service.getDetails(enquiryId, companyId, shipmentId);
+    return this.service.getDetails(enquiryId, companyId, shipmentId, from);
   }
 
   // ─── Add Direct Freight Quote ────────────────────────────────────────────────
@@ -282,6 +283,7 @@ export class LogisticsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('quoteId', ParseIntPipe) quoteId: number,
     @Query('shipmentId') shipmentIdQuery: string | undefined,
+    @Query('from') from: string | undefined,
     @Req() req: any,
   ) {
     const companyId = req.user?.companyId;
@@ -299,6 +301,7 @@ export class LogisticsController {
       companyId,
       shipmentId,
       req.userPermissions,
+      from,
     );
   }
 
@@ -352,12 +355,14 @@ export class LogisticsController {
   @RequireAnyPermission('logistics:view', 'enquiry:read')
   async getShipmentWorkspace(
     @Param('shipmentId', ParseIntPipe) shipmentId: number,
+    @Query('from') from: string | undefined,
     @Req() req: any,
   ) {
     return this.service.getShipmentWorkspace(
       shipmentId,
       req.user,
       req.user?.companyId,
+      from,
     );
   }
 

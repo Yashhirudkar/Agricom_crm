@@ -2,11 +2,13 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  InternalServerErrorException,
   Inject,
   forwardRef,
   Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Sequelize } from 'sequelize-typescript';
 import { FindOptions, Op, Order, QueryTypes } from 'sequelize';
 
@@ -62,6 +64,7 @@ import {
   isRailOriginTransportMode,
   stripRailSyncControlFields,
 } from '../utils/rail-freight-quote-sync.util';
+import { calculateConfirmedFreightAverages } from '../../sales-contracts/utils/confirmed-freight-average.util';
 
 @Injectable()
 export class LogisticsService {
@@ -102,6 +105,8 @@ export class LogisticsService {
     @Optional()
     @InjectModel(PaymentTerm)
     private readonly paymentTermModel?: typeof PaymentTerm,
+    @Optional()
+    private readonly eventEmitter?: EventEmitter2,
   ) { }
 
   private async resolvePaymentTerm(
@@ -768,9 +773,115 @@ export class LogisticsService {
       ],
     });
 
-    const data = rows.map((row: any) => {
-      const plain: any =
-        typeof row.toJSON === 'function' ? row.toJSON() : { ...row };
+    const queueRows = rows.map((row: any) => ({
+      plain: typeof row.toJSON === 'function' ? row.toJSON() : row,
+    }));
+    const businessTransactionIdByEnquiryId = new Map<string, number>();
+    const unresolvedReferences = new Set<string>();
+    const getBusinessTransactionId = (plain: any) =>
+      [
+        plain.businessTransactionId,
+        plain.businessTransaction?.id,
+        plain.logistics?.businessTransactionId,
+      ]
+        .map(Number)
+        .find((id) => Number.isSafeInteger(id) && id > 0) || null;
+    for (const { plain } of queueRows) {
+      const directId = getBusinessTransactionId(plain);
+      if (directId) {
+        businessTransactionIdByEnquiryId.set(String(plain.id), directId);
+        continue;
+      }
+
+      const reference = String(
+        plain.businessReference ||
+          plain.businessTransaction?.businessReference ||
+          '',
+      )
+        .trim()
+        .toUpperCase();
+      if (reference) unresolvedReferences.add(reference);
+    }
+    const businessTransactionIdByReference = new Map<string, number>();
+    await Promise.all(
+      Array.from(unresolvedReferences).map(async (reference) => {
+        const transactionId = await resolveBusinessTransactionId(
+          reference,
+          companyId,
+        );
+        if (transactionId !== null && transactionId > 0) {
+          businessTransactionIdByReference.set(reference, transactionId);
+        }
+      }),
+    );
+    for (const { plain } of queueRows) {
+      const enquiryId = String(plain.id);
+      if (businessTransactionIdByEnquiryId.has(enquiryId)) continue;
+      const reference = String(
+        plain.businessReference ||
+          plain.businessTransaction?.businessReference ||
+          '',
+      )
+        .trim()
+        .toUpperCase();
+      const transactionId = businessTransactionIdByReference.get(reference);
+      if (transactionId) {
+        businessTransactionIdByEnquiryId.set(enquiryId, transactionId);
+      }
+    }
+    const businessTransactionIds = Array.from(
+      new Set(businessTransactionIdByEnquiryId.values()),
+    );
+    let confirmedFreightAverageByBusinessTransaction = new Map<
+      number,
+      { amount: number; currency: string | null }
+    >();
+    if (businessTransactionIds.length > 0) {
+      const businessShipments: any[] = await this.shipmentModel.findAll({
+        where: { businessTransactionId: { [Op.in]: businessTransactionIds } },
+        attributes: [
+          'id',
+          'businessTransactionId',
+          'freightCurrency',
+        ],
+      });
+      const shipmentIds = businessShipments
+        .map((shipment) => Number(shipment.id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0);
+      const preferredQuotes: any[] =
+        businessTransactionIds.length > 0
+          ? await this.quoteModel.findAll({
+              where: {
+                isPreferred: true,
+                shipmentId: { [Op.ne]: null },
+                [Op.or]: [
+                  {
+                    businessTransactionId: {
+                      [Op.in]: businessTransactionIds,
+                    },
+                  },
+                  ...(shipmentIds.length > 0
+                    ? [{ shipmentId: { [Op.in]: shipmentIds } }]
+                    : []),
+                ],
+              },
+              attributes: [
+                'id',
+                'shipmentId',
+                'businessTransactionId',
+                'freightAmount',
+                'fuelCharges',
+                'additionalCharges',
+                'currency',
+              ],
+              order: [['id', 'DESC']],
+            })
+          : [];
+      confirmedFreightAverageByBusinessTransaction =
+        calculateConfirmedFreightAverages(businessShipments, preferredQuotes);
+    }
+
+    const data = queueRows.map(({ plain }: any) => {
       const sortedRoutes = Array.isArray(plain.transportDetails)
         ? [...plain.transportDetails].sort(
             (a, b) => Number(a.sequence ?? 1) - Number(b.sequence ?? 1),
@@ -779,6 +890,12 @@ export class LogisticsService {
       const firstRoute = sortedRoutes[0] || null;
       const toNum = (v: unknown) =>
         v !== null && v !== undefined && v !== '' ? Number(v) : null;
+      const businessTransactionId =
+        businessTransactionIdByEnquiryId.get(String(plain.id)) || null;
+      const confirmedFreight =
+        confirmedFreightAverageByBusinessTransaction.get(
+          businessTransactionId,
+        ) || null;
 
       return {
         ...plain,
@@ -790,6 +907,8 @@ export class LogisticsService {
           plain.businessReference ??
           plain.businessTransaction?.businessReference ??
           null,
+        businessTransactionId:
+          businessTransactionId ?? plain.businessTransactionId ?? null,
         origin:
           firstRoute?.origin ||
           plain.originPort ||
@@ -809,6 +928,8 @@ export class LogisticsService {
         transportRoute: firstRoute,
         freightAmount: toNum(plain.freightAmount),
         freightCurrency: plain.freightCurrency || plain.bidCurrency || 'USD',
+        confirmedFreight: confirmedFreight?.amount ?? null,
+        confirmedFreightCurrency: confirmedFreight?.currency || null,
         containerCount: toNum(plain.containerCount),
         truckCount: toNum(plain.truckCount),
         wagonCount: toNum(plain.wagonCount),
@@ -1799,7 +1920,7 @@ export class LogisticsService {
   async getDirectQuoteLocationOptions(companyId: number = 1) {
     const [quotes, portMasterRecords] = await Promise.all([
       this.quoteModel.findAll({
-        where: { companyId, isDirect: true },
+        where: { companyId },
         attributes: ['id', 'origin', 'destination'],
         include: [
           {
@@ -1807,6 +1928,29 @@ export class LogisticsService {
             as: 'freightRoutes',
             attributes: ['origin', 'destination'],
             required: false,
+          },
+          {
+            model: Logistics,
+            as: 'logistics',
+            required: false,
+            attributes: ['id'],
+            include: [
+              {
+                model: Enquiry,
+                as: 'enquiry',
+                required: false,
+                attributes: [
+                  'originCountryId',
+                  'originCity',
+                  'originPort',
+                  'originZipCode',
+                  'destinationCountry',
+                  'destinationCity',
+                  'destinationPort',
+                  'destinationZipCode',
+                ],
+              },
+            ],
           },
         ],
         order: [['createdAt', 'DESC']],
@@ -1839,12 +1983,29 @@ export class LogisticsService {
     };
     const origin: LocationRecord[] = [];
     const destination: LocationRecord[] = [];
+    const zipCodes = new Set<string>();
+
+    const addStructuredLocation = (
+      records: LocationRecord[],
+      country: string | null | undefined,
+      city: string | null | undefined,
+      place: string | null | undefined,
+    ) => {
+      if (!country?.trim() && !city?.trim() && !place?.trim()) return;
+      records.push({
+        countryName: country?.trim() || '',
+        cityName: city?.trim() || '',
+        portName: place?.trim() || '',
+      });
+    };
 
     const addLocation = (
       records: LocationRecord[],
       location: string | null | undefined,
     ) => {
       if (!location?.trim()) return;
+      const zipCode = location.split(' - ')[1]?.trim();
+      if (zipCode) zipCodes.add(zipCode);
       const base = location.split(' - ')[0].trim();
       const parts = base.split(',').map((part) => part.trim()).filter(Boolean);
       if (parts.length === 0) return;
@@ -1889,9 +2050,36 @@ export class LogisticsService {
         addLocation(origin, quote.origin);
         addLocation(destination, quote.destination);
       }
+      const enquiry = (quote as any).logistics?.enquiry;
+      if (enquiry) {
+        addStructuredLocation(
+          origin,
+          enquiry.originCountryId,
+          enquiry.originCity,
+          enquiry.originPort,
+        );
+        addStructuredLocation(
+          destination,
+          enquiry.destinationCountry,
+          enquiry.destinationCity,
+          enquiry.destinationPort,
+        );
+        if (enquiry.originZipCode?.trim()) {
+          zipCodes.add(enquiry.originZipCode.trim());
+        }
+        if (enquiry.destinationZipCode?.trim()) {
+          zipCodes.add(enquiry.destinationZipCode.trim());
+        }
+      }
     }
 
-    return { data: { origin, destination } };
+    return {
+      data: {
+        origin,
+        destination,
+        zipCodes: Array.from(zipCodes).sort((a, b) => a.localeCompare(b)),
+      },
+    };
   }
 
   private async attachPurchaseContractsToQuotes(
@@ -2405,6 +2593,324 @@ export class LogisticsService {
     return finalRoutes;
   }
 
+  private isShipmentsManagementWorkflow(source?: string | null): boolean {
+    const normalized = String(source || '').trim().toLowerCase();
+    return (
+      normalized === 'shipments' ||
+      normalized === SHIPMENTS_MANAGEMENT_SYNC_SOURCE
+    );
+  }
+
+  private computeQuoteTotalAmount(quote: any): number {
+    if (!quote) return 0;
+    const componentTotal =
+      Number(quote.freightAmount || 0) +
+      Number(quote.fuelCharges || 0) +
+      Number(quote.additionalCharges || 0);
+    if (componentTotal > 0) return componentTotal;
+    if (
+      quote.totalAmount !== undefined &&
+      quote.totalAmount !== null &&
+      Number.isFinite(Number(quote.totalAmount))
+    ) {
+      return Number(quote.totalAmount);
+    }
+    return componentTotal;
+  }
+
+  private async reconcileSingleQuotePreferredForShipment(params: {
+    shipmentId: number;
+    logisticsId?: number | null;
+    user?: any;
+    transaction?: any;
+    deletedQuoteId?: number;
+  }): Promise<boolean> {
+    const {
+      shipmentId,
+      logisticsId,
+      user,
+      transaction,
+      deletedQuoteId,
+    } = params;
+    if (!shipmentId || typeof this.quoteModel?.findAll !== 'function') {
+      return false;
+    }
+
+    const shipment = await this.shipmentModel.findByPk(shipmentId, {
+      transaction,
+    });
+    if (!shipment) return false;
+
+    if (this.readinessService?.evaluate) {
+      const readiness = await this.readinessService.evaluate(shipment);
+      if (readiness && readiness.freightRequired === false) {
+        return false;
+      }
+    }
+
+    const rawQuotes = await this.quoteModel.findAll({
+      where: { shipmentId },
+      order: [
+        ['createdAt', 'DESC'],
+        ['id', 'DESC'],
+      ],
+      transaction,
+    });
+    if (!Array.isArray(rawQuotes)) {
+      return false;
+    }
+
+    const shipmentQuotes = rawQuotes.filter(
+      (q: any) => !deletedQuoteId || Number(q.id) !== Number(deletedQuoteId),
+    );
+
+    const effectiveLogisticsId =
+      logisticsId ||
+      shipment.logisticsId ||
+      shipmentQuotes[0]?.logisticsId ||
+      null;
+    const logistics =
+      effectiveLogisticsId &&
+      typeof this.logisticsModel?.findByPk === 'function'
+        ? await this.logisticsModel.findByPk(effectiveLogisticsId, {
+            transaction,
+          })
+        : null;
+
+    let changed = false;
+
+    const updateQuoteRecord = async (quoteRecord: any, values: Record<string, any>) => {
+      if (typeof this.quoteModel?.update === 'function') {
+        await this.quoteModel.update(values, {
+          where: { id: quoteRecord.id },
+          transaction,
+        });
+      } else if (typeof quoteRecord?.update === 'function') {
+        await quoteRecord.update(values, { transaction });
+      }
+      Object.assign(quoteRecord, values);
+    };
+
+    const updateLogisticsRecord = async (values: Record<string, any>) => {
+      if (!logistics) return;
+      if (typeof this.logisticsModel?.update === 'function') {
+        await this.logisticsModel.update(values, {
+          where: { id: logistics.id },
+          transaction,
+        });
+      } else if (typeof logistics.update === 'function') {
+        await logistics.update(values, { transaction });
+      }
+      Object.assign(logistics, values);
+    };
+
+    if (shipmentQuotes.length === 0) {
+      const shipmentUpdates: Record<string, any> = {};
+      if (shipment.selectedFreightId !== null) {
+        shipmentUpdates.selectedFreightId = null;
+      }
+      if (shipment.freight !== null) {
+        shipmentUpdates.freight = null;
+      }
+      if (shipment.freightAllocationStatus !== 'No') {
+        shipmentUpdates.freightAllocationStatus = 'No';
+      }
+      if (Object.keys(shipmentUpdates).length > 0) {
+        await shipment.update(shipmentUpdates, { transaction });
+        changed = true;
+      }
+
+      if (logistics) {
+        const remainingLogisticsCount =
+          typeof this.quoteModel?.count === 'function'
+            ? await this.quoteModel.count({
+                where: {
+                  logisticsId: logistics.id,
+                  ...(deletedQuoteId ? { id: { [Op.ne]: deletedQuoteId } } : {}),
+                },
+                transaction,
+              })
+            : 0;
+        const selectedBelongedToDeleted =
+          deletedQuoteId &&
+          Number(logistics.selectedFreightId) === Number(deletedQuoteId);
+        const logisticsUpdates: Record<string, any> = {};
+        if (selectedBelongedToDeleted) {
+          logisticsUpdates.selectedFreightId = null;
+        }
+        if (
+          remainingLogisticsCount === 0 &&
+          !isTransportAllocationComplete(logistics.status) &&
+          logistics.status !== 'Pending'
+        ) {
+          logisticsUpdates.selectedFreightId = null;
+          logisticsUpdates.status = 'Pending';
+        } else if (
+          selectedBelongedToDeleted &&
+          !isTransportAllocationComplete(logistics.status) &&
+          logistics.status === 'Preferred Quote Selected'
+        ) {
+          logisticsUpdates.status = 'Quotes Received';
+        }
+        if (Object.keys(logisticsUpdates).length > 0) {
+          if (user?.userId) logisticsUpdates.updatedBy = user.userId;
+          await updateLogisticsRecord(logisticsUpdates);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    if (shipmentQuotes.length === 1) {
+      const soleQuote = shipmentQuotes[0];
+      const keepManualFlag = Boolean(
+        soleQuote.isPreferred && !soleQuote.isAutoPreferred,
+      );
+      const nextIsAutoPreferred = !keepManualFlag;
+
+      if (
+        !soleQuote.isPreferred ||
+        soleQuote.isRejected ||
+        Boolean(soleQuote.isAutoPreferred) !== nextIsAutoPreferred
+      ) {
+        await updateQuoteRecord(soleQuote, {
+          isPreferred: true,
+          isRejected: false,
+          isAutoPreferred: nextIsAutoPreferred,
+        });
+        changed = true;
+      }
+
+      const resolvedFreight = this.computeQuoteTotalAmount(soleQuote);
+      const shipmentUpdates: Record<string, any> = {};
+      if (
+        effectiveLogisticsId &&
+        Number(shipment.logisticsId) !== Number(effectiveLogisticsId)
+      ) {
+        shipmentUpdates.logisticsId = effectiveLogisticsId;
+      }
+      if (Number(shipment.selectedFreightId) !== Number(soleQuote.id)) {
+        shipmentUpdates.selectedFreightId = soleQuote.id;
+      }
+      if (
+        shipment.freight === null ||
+        shipment.freight === undefined ||
+        Math.abs(Number(shipment.freight) - resolvedFreight) > 0.0001
+      ) {
+        shipmentUpdates.freight = resolvedFreight;
+      }
+      if (shipment.freightAllocationStatus !== 'Yes') {
+        shipmentUpdates.freightAllocationStatus = 'Yes';
+      }
+      if (Object.keys(shipmentUpdates).length > 0) {
+        await shipment.update(shipmentUpdates, { transaction });
+        changed = true;
+      }
+
+      if (logistics) {
+        const nextStatus = isTransportAllocationComplete(logistics.status)
+          ? logistics.status
+          : 'Preferred Quote Selected';
+        const logisticsUpdates: Record<string, any> = {};
+        if (Number(logistics.selectedFreightId) !== Number(soleQuote.id)) {
+          logisticsUpdates.selectedFreightId = soleQuote.id;
+        }
+        if (logistics.status !== nextStatus) {
+          logisticsUpdates.status = nextStatus;
+        }
+        if (Object.keys(logisticsUpdates).length > 0) {
+          if (user?.userId) logisticsUpdates.updatedBy = user.userId;
+          await updateLogisticsRecord(logisticsUpdates);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    // 2 or more quotes exist: never auto-select; remove automatic Preferred if present
+    const autoPreferredQuotes = shipmentQuotes.filter(
+      (q: any) => Boolean(q.isAutoPreferred),
+    );
+    const clearedQuoteIds = new Set<number>();
+    for (const aq of autoPreferredQuotes) {
+      await updateQuoteRecord(aq, {
+        isPreferred: false,
+        isAutoPreferred: false,
+        isRejected: false,
+      });
+      clearedQuoteIds.add(Number(aq.id));
+      changed = true;
+    }
+
+    const manualPreferred =
+      shipmentQuotes.find(
+        (q: any) => Boolean(q.isPreferred) && !Boolean(q.isAutoPreferred),
+      ) || null;
+
+    if (manualPreferred) {
+      const resolvedFreight = this.computeQuoteTotalAmount(manualPreferred);
+      const shipmentUpdates: Record<string, any> = {};
+      if (Number(shipment.selectedFreightId) !== Number(manualPreferred.id)) {
+        shipmentUpdates.selectedFreightId = manualPreferred.id;
+      }
+      if (
+        shipment.freight === null ||
+        shipment.freight === undefined ||
+        Math.abs(Number(shipment.freight) - resolvedFreight) > 0.0001
+      ) {
+        shipmentUpdates.freight = resolvedFreight;
+      }
+      if (shipment.freightAllocationStatus !== 'Yes') {
+        shipmentUpdates.freightAllocationStatus = 'Yes';
+      }
+      if (Object.keys(shipmentUpdates).length > 0) {
+        await shipment.update(shipmentUpdates, { transaction });
+        changed = true;
+      }
+    } else {
+      const shipmentUpdates: Record<string, any> = {};
+      if (shipment.selectedFreightId !== null) {
+        shipmentUpdates.selectedFreightId = null;
+      }
+      if (shipment.freight !== null) {
+        shipmentUpdates.freight = null;
+      }
+      if (shipment.freightAllocationStatus !== 'Yes') {
+        shipmentUpdates.freightAllocationStatus = 'Yes';
+      }
+      if (Object.keys(shipmentUpdates).length > 0) {
+        await shipment.update(shipmentUpdates, { transaction });
+        changed = true;
+      }
+
+      if (logistics && logistics.selectedFreightId) {
+        const selectedMatchesShipmentQuote =
+          clearedQuoteIds.has(Number(logistics.selectedFreightId)) ||
+          (deletedQuoteId &&
+            Number(logistics.selectedFreightId) === Number(deletedQuoteId)) ||
+          shipmentQuotes.some(
+            (q: any) => Number(q.id) === Number(logistics.selectedFreightId),
+          );
+        if (selectedMatchesShipmentQuote) {
+          const logisticsUpdates: Record<string, any> = {
+            selectedFreightId: null,
+          };
+          if (
+            !isTransportAllocationComplete(logistics.status) &&
+            logistics.status === 'Preferred Quote Selected'
+          ) {
+            logisticsUpdates.status = 'Quotes Received';
+          }
+          if (user?.userId) logisticsUpdates.updatedBy = user.userId;
+          await updateLogisticsRecord(logisticsUpdates);
+          changed = true;
+        }
+      }
+    }
+
+    return changed;
+  }
+
   /**
    * Get detail logistics workspace of an enquiry.
    * Auto-creates the Logistics record if missing.
@@ -2413,6 +2919,7 @@ export class LogisticsService {
     enquiryId: string,
     companyId: number = 1,
     targetShipmentId?: number,
+    workflowSource?: string,
   ) {
     let cleanEnquiryId = enquiryId
       ? String(enquiryId).replace(/^pc_/i, '').split('_')[0]
@@ -2687,6 +3194,81 @@ export class LogisticsService {
 
         let shipments: any[] = [];
         if (targetShipmentId) {
+          if (this.isShipmentsManagementWorkflow(workflowSource)) {
+            const reconciled = await this.sequelize.transaction((transaction) =>
+              this.reconcileSingleQuotePreferredForShipment({
+                shipmentId: targetShipmentId,
+                logisticsId: pcLogistics.id,
+                transaction,
+              }),
+            );
+            if (reconciled) {
+              const refreshedShipment =
+                await this.shipmentModel.findByPk(targetShipmentId, {
+                  include: [
+                    {
+                      model: this.salesContractModel,
+                      as: 'salesContract',
+                      include: [
+                        {
+                          model: this.sequelize.models.ShipmentType,
+                          as: 'shipmentType',
+                        },
+                      ],
+                    },
+                  ],
+                });
+              if (refreshedShipment) {
+                targetShipment = refreshedShipment;
+                targetShipmentReadiness =
+                  await this.readinessService.evaluate(targetShipment);
+              }
+              const refreshedPcLogistics = await this.logisticsModel.findByPk(
+                pcLogistics.id,
+                {
+                  include: [
+                    {
+                      model: FreightQuote,
+                      as: 'quotes',
+                      ...quoteScope,
+                      include: [
+                        { model: Partner, as: 'seller' },
+                        { model: FreightQuoteCharge, as: 'charges' },
+                        {
+                          model: FreightQuoteContainerRate,
+                          as: 'containerRates',
+                          include: ['charges'],
+                        },
+                      ],
+                    },
+                    {
+                      model: FreightQuote,
+                      as: 'selectedFreight',
+                      ...quoteScope,
+                      include: [
+                        { model: Partner, as: 'seller' },
+                        { model: FreightQuoteCharge, as: 'charges' },
+                        {
+                          model: FreightQuoteContainerRate,
+                          as: 'containerRates',
+                          include: ['charges'],
+                        },
+                      ],
+                    },
+                    {
+                      model: LogisticsRoute,
+                      as: 'routes',
+                    },
+                  ],
+                },
+              );
+              if (refreshedPcLogistics) {
+                pcLogistics = refreshedPcLogistics;
+                pcLogistics.setDataValue('routes', routes);
+              }
+            }
+          }
+
           const shipmentQuotes = await this.quoteModel.findAll({
             where: { shipmentId: targetShipmentId },
             include: [
@@ -2703,7 +3285,31 @@ export class LogisticsService {
           const quotes = shipmentQuotes.map((quote) =>
             quote.toJSON ? quote.toJSON() : quote,
           );
-          const preferredQuote = quotes.find((quote) => quote.isPreferred) || null;
+          const preferredQuote =
+            quotes.find((quote) => Boolean(quote.isPreferred)) ||
+            (targetShipment.selectedFreightId
+              ? quotes.find(
+                  (quote) =>
+                    Number(quote.id) === Number(targetShipment.selectedFreightId),
+                )
+              : null) ||
+            (pcLogistics?.selectedFreightId
+              ? quotes.find(
+                  (quote) =>
+                    Number(quote.id) === Number(pcLogistics.selectedFreightId),
+                )
+              : null) ||
+            null;
+          const resolvedSelectedFreightId =
+            preferredQuote?.id ??
+            targetShipment.selectedFreightId ??
+            (pcLogistics?.selectedFreightId &&
+            quotes.some(
+              (quote) =>
+                Number(quote.id) === Number(pcLogistics.selectedFreightId),
+            )
+              ? Number(pcLogistics.selectedFreightId)
+              : null);
           shipments = [
             {
               id: targetShipment.id,
@@ -2723,7 +3329,7 @@ export class LogisticsService {
               status: targetShipment.status,
               executionStatus: targetShipment.executionStatus || 'Pending',
               freight: preferredQuote
-                ? preferredQuote.totalAmount || preferredQuote.freightAmount
+                ? this.computeQuoteTotalAmount(preferredQuote)
                 : targetShipment.freight || null,
               transitDays: preferredQuote ? preferredQuote.transitDays : null,
               transportPartner: preferredQuote?.seller
@@ -2732,6 +3338,10 @@ export class LogisticsService {
                     name: preferredQuote.seller.entityName,
                   }
                 : null,
+              selectedFreightId: resolvedSelectedFreightId
+                ? Number(resolvedSelectedFreightId)
+                : null,
+              isPreferred: Boolean(preferredQuote),
               preferredQuote,
               quotes,
               cargoReady: targetShipmentReadiness?.cargoReady ?? false,
@@ -2967,6 +3577,86 @@ export class LogisticsService {
 
     // Attach routes to response
     logistics.setDataValue('routes', finalRoutes || []);
+
+    if (
+      targetShipmentId &&
+      this.isShipmentsManagementWorkflow(workflowSource) &&
+      typeof this.sequelize?.transaction === 'function'
+    ) {
+      const reconciled = await this.sequelize.transaction((transaction) =>
+        this.reconcileSingleQuotePreferredForShipment({
+          shipmentId: targetShipmentId,
+          logisticsId: logistics.id,
+          transaction,
+        }),
+      );
+      if (reconciled) {
+        const refreshedTarget = await this.shipmentModel.findByPk(
+          targetShipmentId,
+          {
+            include: [
+              {
+                model: this.salesContractModel,
+                as: 'salesContract',
+                include: [
+                  {
+                    model: this.sequelize.models.ShipmentType,
+                    as: 'shipmentType',
+                  },
+                ],
+              },
+            ],
+          },
+        );
+        if (refreshedTarget) {
+          targetShipment = refreshedTarget;
+          targetShipmentReadiness =
+            await this.readinessService.evaluate(targetShipment);
+        }
+        const refreshedLogistics = await this.logisticsModel.findByPk(
+          logistics.id,
+          {
+            include: [
+              {
+                model: FreightQuote,
+                as: 'quotes',
+                ...quoteScope,
+                include: [
+                  { model: Partner, as: 'seller' },
+                  { model: FreightQuoteCharge, as: 'charges' },
+                  {
+                    model: FreightQuoteContainerRate,
+                    as: 'containerRates',
+                    include: ['charges'],
+                  },
+                ],
+              },
+              {
+                model: FreightQuote,
+                as: 'selectedFreight',
+                ...quoteScope,
+                include: [
+                  { model: Partner, as: 'seller' },
+                  { model: FreightQuoteCharge, as: 'charges' },
+                  {
+                    model: FreightQuoteContainerRate,
+                    as: 'containerRates',
+                    include: ['charges'],
+                  },
+                ],
+              },
+            ],
+            order: [
+              [{ model: FreightQuote, as: 'quotes' }, 'createdAt', 'DESC'],
+            ],
+          },
+        );
+        if (refreshedLogistics) {
+          logistics = refreshedLogistics;
+          logistics.setDataValue('routes', finalRoutes || []);
+        }
+      }
+    }
 
     // Look up if a SalesContract exists for this enquiry
     let salesContract = await this.findSalesContractForEnquiry(
@@ -3288,7 +3978,28 @@ export class LogisticsService {
         })
         .map((s) => {
         const sQuotes = quotesByShipment.get(s.id) || [];
-        const preferredQuote = sQuotes.find((q) => q.isPreferred) || null;
+        const preferredQuote =
+          sQuotes.find((q) => Boolean(q.isPreferred)) ||
+          (s.selectedFreightId
+            ? sQuotes.find(
+                (q) => Number(q.id) === Number(s.selectedFreightId),
+              )
+            : null) ||
+          (logistics?.selectedFreightId
+            ? sQuotes.find(
+                (q) => Number(q.id) === Number(logistics.selectedFreightId),
+              )
+            : null) ||
+          null;
+        const resolvedSelectedFreightId =
+          preferredQuote?.id ??
+          s.selectedFreightId ??
+          (logistics?.selectedFreightId &&
+          sQuotes.some(
+            (q) => Number(q.id) === Number(logistics.selectedFreightId),
+          )
+            ? Number(logistics.selectedFreightId)
+            : null);
         const readiness = readinessMap.get(s.id);
 
         return {
@@ -3309,7 +4020,7 @@ export class LogisticsService {
           status: s.status,
           executionStatus: s.executionStatus || 'Pending',
           freight: preferredQuote
-            ? preferredQuote.totalAmount || preferredQuote.freightAmount
+            ? this.computeQuoteTotalAmount(preferredQuote)
             : s.freight || null,
           transitDays: preferredQuote ? preferredQuote.transitDays : null,
           transportPartner: preferredQuote?.seller
@@ -3318,6 +4029,10 @@ export class LogisticsService {
               name: preferredQuote.seller.entityName,
             }
             : null,
+          selectedFreightId: resolvedSelectedFreightId
+            ? Number(resolvedSelectedFreightId)
+            : null,
+          isPreferred: Boolean(preferredQuote),
           preferredQuote,
           quotes: sQuotes,
           cargoReady: readiness?.cargoReady ?? false,
@@ -3450,6 +4165,23 @@ export class LogisticsService {
       );
       resolvedPaymentTermForSync = resolvedPt;
 
+      const isFromShipmentsManagement = this.isShipmentsManagementWorkflow(
+        dto.workflowSource || dto.syncWorkflowSource,
+      );
+      const existingShipmentQuotesCount =
+        dto.shipmentId &&
+        isFromShipmentsManagement &&
+        typeof this.quoteModel.count === 'function'
+          ? await this.quoteModel.count({
+              where: { shipmentId: dto.shipmentId },
+              transaction,
+            })
+          : null;
+      const shouldAutoPreferCreatedQuote =
+        Boolean(dto.shipmentId) &&
+        isFromShipmentsManagement &&
+        existingShipmentQuotesCount === 0;
+
       const cleanDto = stripRailSyncControlFields(dto);
       const quote = await this.quoteModel.create(
         {
@@ -3467,6 +4199,9 @@ export class LogisticsService {
           routeId: dto.routeId || null,
           paymentTermId: resolvedPt.paymentTermId,
           paymentTerms: resolvedPt.paymentTerms,
+          ...(shouldAutoPreferCreatedQuote
+            ? { isPreferred: true, isAutoPreferred: true, isRejected: false }
+            : {}),
         } as any,
         { transaction },
       );
@@ -3478,14 +4213,26 @@ export class LogisticsService {
           { transaction },
         );
         if (targetShipment) {
-          await targetShipment.update(
-            {
-              logisticsId,
-              freightAllocationStatus: 'Yes',
-              freight: targetShipment.freight || calculatedFreightAmount,
-            },
-            { transaction },
-          );
+          if (shouldAutoPreferCreatedQuote) {
+            await targetShipment.update(
+              {
+                logisticsId,
+                selectedFreightId: quote.id,
+                freightAllocationStatus: 'Yes',
+                freight: calculatedFreightAmount,
+              },
+              { transaction },
+            );
+          } else {
+            await targetShipment.update(
+              {
+                logisticsId,
+                freightAllocationStatus: 'Yes',
+                freight: targetShipment.freight || calculatedFreightAmount,
+              },
+              { transaction },
+            );
+          }
         }
       }
 
@@ -3548,23 +4295,59 @@ export class LogisticsService {
         transaction,
       );
 
-      // Auto transition logistics status to Quotes Received if Pending
-      if (logistics.status === 'Pending') {
-        await logistics.update({ status: 'Quotes Received' }, { transaction });
-
-        await this.auditService.writeLog({
-          clientId: null,
-          companyId,
-          userId: user?.userId,
-          entityType: 'Logistics',
-          entityId: logistics.id,
-          action: 'STATUS_CHANGED',
-          oldValue: 'Pending',
-          newValue: {
-            status: 'Quotes Received',
-            remarks: 'System updated status upon first quote entry',
+      // Auto transition logistics status to Quotes Received if Pending (or Preferred Quote Selected when auto-preferred)
+      if (shouldAutoPreferCreatedQuote) {
+        const oldStatus = logistics.status;
+        const nextStatus = isTransportAllocationComplete(oldStatus)
+          ? oldStatus
+          : 'Preferred Quote Selected';
+        await logistics.update(
+          {
+            selectedFreightId: quote.id,
+            status: nextStatus,
+            ...(user?.userId ? { updatedBy: user.userId } : {}),
           },
-        });
+          { transaction },
+        );
+
+        if (oldStatus !== nextStatus) {
+          await this.auditService.writeLog({
+            clientId: null,
+            companyId,
+            userId: user?.userId,
+            entityType: 'Logistics',
+            entityId: logistics.id,
+            action: 'STATUS_CHANGED',
+            oldValue: oldStatus,
+            newValue: nextStatus,
+          });
+        }
+      } else {
+        if (dto.shipmentId && isFromShipmentsManagement) {
+          await this.reconcileSingleQuotePreferredForShipment({
+            shipmentId: dto.shipmentId,
+            logisticsId,
+            user,
+            transaction,
+          });
+        }
+        if (logistics.status === 'Pending') {
+          await logistics.update({ status: 'Quotes Received' }, { transaction });
+
+          await this.auditService.writeLog({
+            clientId: null,
+            companyId,
+            userId: user?.userId,
+            entityType: 'Logistics',
+            entityId: logistics.id,
+            action: 'STATUS_CHANGED',
+            oldValue: 'Pending',
+            newValue: {
+              status: 'Quotes Received',
+              remarks: 'System updated status upon first quote entry',
+            },
+          });
+        }
       }
 
       // Log Quote added
@@ -3879,6 +4662,23 @@ export class LogisticsService {
     quote: FreightQuote,
     logistics?: Logistics | null,
   ): Promise<boolean> {
+    if (quote.isAutoPreferred && !quote.oneTimeCompletedEditUsed) {
+      if (logistics && isTransportAllocationComplete(logistics.status)) {
+        return true;
+      }
+      if (quote.shipmentId) {
+        const shipment = await this.shipmentModel.findByPk(quote.shipmentId, {
+          attributes: ['id', 'status', 'executionStatus'],
+        });
+        if (
+          shipment &&
+          ['Executed', 'Dispatched', 'Completed'].includes(shipment.status)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
     if (quote.isPreferred) return true;
     if (
       logistics &&
@@ -4292,6 +5092,27 @@ export class LogisticsService {
         { transaction },
       );
 
+      if (quote.isPreferred && quote.shipmentId) {
+        const linkedShipment = await this.shipmentModel.findByPk(
+          quote.shipmentId,
+          { transaction },
+        );
+        if (linkedShipment) {
+          const updatedFreightTotal =
+            calculatedFreightAmount +
+            Number(dto.fuelCharges ?? quote.fuelCharges ?? 0) +
+            Number(dto.additionalCharges ?? quote.additionalCharges ?? 0);
+          await linkedShipment.update(
+            {
+              freight: updatedFreightTotal,
+              selectedFreightId: quote.id,
+              freightAllocationStatus: 'Yes',
+            },
+            { transaction },
+          );
+        }
+      }
+
       // Re-create charges and container rates line items
       await this.quoteChargeModel.destroy({
         where: { quoteId: quote.id },
@@ -4382,6 +5203,7 @@ export class LogisticsService {
         { model: PaymentTerm, as: 'paymentTerm' },
       ],
     });
+    this.eventEmitter?.emit('freight-confirmation:updated', { companyId });
 
     if (
       preUpdateSnapshot &&
@@ -4624,6 +5446,15 @@ export class LogisticsService {
             transaction,
           );
 
+          const existingSiblingQuotesCount =
+            typeof this.quoteModel.count === 'function'
+              ? await this.quoteModel.count({
+                  where: { shipmentId: destShipmentId },
+                  transaction,
+                })
+              : 0;
+          const shouldAutoPreferSibling = existingSiblingQuotesCount === 0;
+
           const quoteNumber = await this.generateNextFreightQuoteNumber(transaction);
           const payload = buildSiblingFreightQuotePayload({
             dto,
@@ -4640,7 +5471,12 @@ export class LogisticsService {
           });
 
           const createdSiblingQuote = await this.quoteModel.create(
-            payload as any,
+            {
+              ...payload,
+              ...(shouldAutoPreferSibling
+                ? { isPreferred: true, isAutoPreferred: true, isRejected: false }
+                : {}),
+            } as any,
             { transaction },
           );
 
@@ -4648,29 +5484,48 @@ export class LogisticsService {
             {
               logisticsId: destLogisticsId,
               freightAllocationStatus: 'Yes',
-              freight: destShipment.freight || calculatedFreightAmount,
+              ...(shouldAutoPreferSibling
+                ? {
+                    selectedFreightId: createdSiblingQuote.id,
+                    freight: calculatedFreightAmount,
+                  }
+                : {
+                    freight: destShipment.freight || calculatedFreightAmount,
+                  }),
             },
             { transaction },
           );
+
+          if (!shouldAutoPreferSibling) {
+            await this.reconcileSingleQuotePreferredForShipment({
+              shipmentId: destShipmentId,
+              logisticsId: destLogisticsId,
+              user,
+              transaction,
+            });
+          } else if (destLogisticsId && destLogisticsId !== logistics.id) {
+            const destLogistics = await this.logisticsModel.findByPk(
+              destLogisticsId,
+              { transaction },
+            );
+            if (destLogistics) {
+              await destLogistics.update(
+                {
+                  selectedFreightId: createdSiblingQuote.id,
+                  status: isTransportAllocationComplete(destLogistics.status)
+                    ? destLogistics.status
+                    : 'Preferred Quote Selected',
+                },
+                { transaction },
+              );
+            }
+          }
 
           await this.persistSyncedQuoteLineItems(
             createdSiblingQuote.id,
             dto,
             transaction,
           );
-
-          if (destLogisticsId && destLogisticsId !== logistics.id) {
-            const destLogistics = await this.logisticsModel.findByPk(
-              destLogisticsId,
-              { transaction },
-            );
-            if (destLogistics && destLogistics.status === 'Pending') {
-              await destLogistics.update(
-                { status: 'Quotes Received' },
-                { transaction },
-              );
-            }
-          }
 
           await this.auditService.writeLog({
             clientId: null,
@@ -4927,6 +5782,7 @@ export class LogisticsService {
     companyId: number = 1,
     shipmentId?: number,
     userPermissions?: Set<string>,
+    workflowSource?: string,
   ) {
     const quote = await this.quoteModel.findOne({
       where: { id: quoteId, logisticsId, ...(shipmentId ? { shipmentId } : {}) },
@@ -4947,35 +5803,52 @@ export class LogisticsService {
         'Freight Allocation is finalized. You need the "freight_allocation:edit_completed" permission to delete finalized quotes.',
     });
 
-    if (quote.isPreferred && !isFinalized) {
+    if (quote.isPreferred && !quote.isAutoPreferred && !isFinalized) {
       throw new BadRequestException(
         'Cannot delete preferred quote. Please mark another quote as preferred or clear preferred selection first.',
       );
     }
 
+    const isShipmentsWorkflow =
+      this.isShipmentsManagementWorkflow(workflowSource);
+
     await this.sequelize.transaction(async (transaction) => {
       await quote.destroy({ transaction });
 
       if (quote.shipmentId) {
-        const remainingQuotesCount = await this.quoteModel.count({
-          where: {
+        if (isShipmentsWorkflow) {
+          await this.reconcileSingleQuotePreferredForShipment({
             shipmentId: quote.shipmentId,
-            isRejected: false,
-          },
-          transaction,
-        });
-        if (remainingQuotesCount === 0) {
-          const shipment = await this.shipmentModel.findByPk(quote.shipmentId, {
+            logisticsId,
+            user,
+            transaction,
+            deletedQuoteId: quote.id,
+          });
+        } else {
+          const remainingQuotesCount = await this.quoteModel.count({
+            where: {
+              shipmentId: quote.shipmentId,
+              isRejected: false,
+            },
             transaction,
           });
-          if (shipment) {
-            await shipment.update(
+          if (remainingQuotesCount === 0) {
+            const shipment = await this.shipmentModel.findByPk(
+              quote.shipmentId,
               {
-                freightAllocationStatus: 'No',
-                freight: null,
+                transaction,
               },
-              { transaction },
             );
+            if (shipment) {
+              await shipment.update(
+                {
+                  freightAllocationStatus: 'No',
+                  freight: null,
+                  selectedFreightId: null,
+                },
+                { transaction },
+              );
+            }
           }
         }
       }
@@ -4991,6 +5864,7 @@ export class LogisticsService {
       });
     });
 
+    this.eventEmitter?.emit('freight-confirmation:updated', { companyId });
     return { success: true };
   }
 
@@ -5063,15 +5937,28 @@ export class LogisticsService {
         // 1. Unmark other quotes for THIS specific shipment
         await this.quoteModel.update(
           { isPreferred: false, isRejected: true },
-          { where: { shipmentId: quote.shipmentId }, transaction },
+          {
+            where: {
+              shipmentId: quote.shipmentId,
+              id: { [Op.ne]: quote.id },
+            },
+            transaction,
+          },
         );
 
         // 2. Mark this quote as preferred
         const preferredPayload: any = { isPreferred: true, isRejected: false };
+        if (quote.isAutoPreferred) {
+          preferredPayload.isAutoPreferred = false;
+        }
         if (access?.isOneTimeEdit) {
           preferredPayload.oneTimeCompletedEditUsed = true;
           preferredPayload.oneTimeCompletedEditBy = user?.id || user?.userId || null;
           preferredPayload.oneTimeCompletedEditAt = new Date();
+        }
+        if (typeof (quote as any).changed === 'function') {
+          (quote as any).changed('isPreferred', true);
+          (quote as any).changed('isRejected', true);
         }
         await quote.update(
           preferredPayload,
@@ -5085,46 +5972,54 @@ export class LogisticsService {
         if (shipment) {
           await shipment.update(
             {
-              freight: quote.totalAmount || quote.freightAmount,
+              freight: this.computeQuoteTotalAmount(quote),
               logisticsId,
+              selectedFreightId: quote.id,
               freightAllocationStatus: 'Yes',
             },
             { transaction },
           );
         }
 
-        // 4. Update logistics header
-        await logistics.update(
-          {
-            selectedFreightId: quote.id,
-            status: 'Preferred Quote Selected',
-            updatedBy: user?.userId,
-          },
-          { transaction },
-        );
       } else {
         // Fallback for legacy quotes without shipmentId
         const routeCondition = quote.routeId ? { routeId: quote.routeId } : {};
 
         await this.quoteModel.update(
           { isPreferred: false, isRejected: true },
-          { where: { logisticsId, ...routeCondition }, transaction },
-        );
-
-        await quote.update(
-          { isPreferred: true, isRejected: false },
-          { transaction },
-        );
-
-        await logistics.update(
           {
-            selectedFreightId: quote.id,
-            status: 'Preferred Quote Selected',
-            updatedBy: user?.userId,
+            where: {
+              logisticsId,
+              ...routeCondition,
+              id: { [Op.ne]: quote.id },
+            },
+            transaction,
           },
+        );
+
+        const fallbackPayload: any = { isPreferred: true, isRejected: false };
+        if (quote.isAutoPreferred) {
+          fallbackPayload.isAutoPreferred = false;
+        }
+        if (typeof (quote as any).changed === 'function') {
+          (quote as any).changed('isPreferred', true);
+          (quote as any).changed('isRejected', true);
+        }
+        await quote.update(
+          fallbackPayload,
           { transaction },
         );
+
       }
+
+      await this.logisticsModel.update(
+        {
+          selectedFreightId: quote.id,
+          status: 'Preferred Quote Selected',
+          updatedBy: user?.userId,
+        },
+        { where: { id: logisticsId }, transaction },
+      );
 
       // 3. Log actions
       await this.auditService.writeLog({
@@ -5151,12 +6046,19 @@ export class LogisticsService {
       }
     });
 
-    return this.logisticsModel.findByPk(logisticsId, {
+    const updatedLogistics = await this.logisticsModel.findByPk(logisticsId, {
       include: [
         { model: FreightQuote, as: 'quotes' },
         { model: FreightQuote, as: 'selectedFreight' },
       ],
     });
+    if (Number(updatedLogistics?.selectedFreightId) !== Number(quote.id)) {
+      throw new InternalServerErrorException(
+        'Selected freight quote was not persisted on the logistics record.',
+      );
+    }
+    this.eventEmitter?.emit('freight-confirmation:updated', { companyId });
+    return updatedLogistics;
   }
 
   /**
@@ -5596,6 +6498,7 @@ export class LogisticsService {
     shipmentId: number,
     user: any,
     companyId: number = 1,
+    workflowSource?: string,
   ) {
     const shipment = await this.shipmentModel.findByPk(shipmentId, {
       include: [
@@ -5630,6 +6533,7 @@ export class LogisticsService {
         salesContractEnquiryId,
         companyId,
         shipmentId,
+        workflowSource,
       );
       return {
         ...details,
@@ -5672,6 +6576,7 @@ export class LogisticsService {
       `pc_${purchaseContractId}`,
       companyId,
       shipmentId,
+      workflowSource,
     );
     return {
       ...details,

@@ -81,6 +81,22 @@ export class TransportDetail extends Model<TransportDetail> {
   @Column({ field: 'destination', type: DataType.STRING(255) })
   declare destination: string;
 
+  @AllowNull(true)
+  @Column({ field: 'destination_country', type: DataType.STRING(100) })
+  declare destinationCountry: string | null;
+
+  @AllowNull(true)
+  @Column({ field: 'destination_city', type: DataType.STRING(100) })
+  declare destinationCity: string | null;
+
+  @AllowNull(true)
+  @Column({ field: 'destination_place', type: DataType.STRING(100) })
+  declare destinationPlace: string | null;
+
+  @AllowNull(true)
+  @Column({ field: 'destination_zip_code', type: DataType.STRING(20) })
+  declare destinationZipCode: string | null;
+
   @AllowNull(false)
   @Default(false)
   @Column({ field: 'freight_required', type: DataType.BOOLEAN })

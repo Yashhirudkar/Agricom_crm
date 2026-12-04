@@ -155,6 +155,10 @@ export class Enquiry extends BusinessReferenceEntity<Enquiry> {
   declare destinationCity: string;
 
   @AllowNull(true)
+  @Column({ field: 'destination_place', type: DataType.STRING(100) })
+  declare destinationPlace: string;
+
+  @AllowNull(true)
   @Column({ field: 'origin_zip_code', type: DataType.STRING(20) })
   declare originZipCode: string;
 
