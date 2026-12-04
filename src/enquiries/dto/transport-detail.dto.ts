@@ -22,9 +22,9 @@ export class TransportDetailDto {
   @IsString()
   incoterm: string;
 
-  @IsNotEmpty({ message: 'Destination is required' })
+  @IsOptional()
   @IsString()
-  destination: string;
+  destination?: string;
 
   @IsOptional()
   @IsString()

@@ -133,6 +133,148 @@ describe('SalesContractService - Rail Freight / Wagon divisibility exception', (
     },
   );
 
+  it('create() copies the complete linked Enquiry destination hierarchy', async () => {
+    jest.spyOn(Enquiry, 'findByPk').mockResolvedValue({
+      id: 'enq-uuid-1',
+      partnerId: 1,
+      brokerId: null,
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [],
+    } as any);
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      enquiryId: 'enq-uuid-1',
+      destinationSelectionMode: 'enquiry',
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+
+    expect(created.enquiryDestination).toBe(
+      'India, Maharashtra, Nagpur, Kamptee, 441001',
+    );
+  });
+
+  it('create() combines a country-only Enquiry with its structured route destination', async () => {
+    jest.spyOn(Enquiry, 'findByPk').mockResolvedValue({
+      id: 'enq-uuid-1',
+      partnerId: 1,
+      brokerId: null,
+      destinationCountry: 'INDIA',
+      transportDetails: [
+        {
+          sequence: 1,
+          destination: 'SODA, ASHTI, INDIA',
+          destinationCountry: 'INDIA',
+          destinationCity: 'ASHTI',
+          destinationPlace: 'SODA',
+          destinationZipCode: '440001',
+        },
+      ],
+    } as any);
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      enquiryId: 'enq-uuid-1',
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+
+    expect(created.enquiryDestination).toBe('INDIA, ASHTI, SODA, 440001');
+  });
+
+  it('findOne() returns the latest complete Enquiry destination for an older linked contract', async () => {
+    const contract: any = {
+      id: 101,
+      enquiryId: 'enq-uuid-1',
+      destinationSelectionMode: 'enquiry',
+      destinationCountry: 'INDIA',
+      enquiryDestination: 'INDIA',
+      enquiry: {
+        destinationCountry: 'INDIA',
+        transportDetails: [
+          {
+            sequence: 1,
+            destination: 'SODA, ASHTI, INDIA',
+            destinationCountry: 'INDIA',
+            destinationCity: 'ASHTI',
+            destinationPlace: 'SODA',
+            destinationZipCode: '440001',
+          },
+        ],
+      },
+      items: [],
+      purchaseContracts: [],
+      totalQuantity: 88,
+      setDataValue(key: string, value: any) {
+        this[key] = value;
+      },
+      toJSON() {
+        return { ...this };
+      },
+    };
+    mockContractModel.findOne.mockResolvedValue(contract);
+
+    const loaded = await service.findOne(101, 1);
+
+    expect(loaded.enquiryDestination).toBe('INDIA, ASHTI, SODA, 440001');
+  });
+
+  it('create() keeps legacy route place, city and ZIP while adding the Enquiry state', async () => {
+    jest.spyOn(Enquiry, 'findByPk').mockResolvedValue({
+      id: 'enq-uuid-1',
+      partnerId: 1,
+      brokerId: null,
+      destinationState: 'Maharashtra',
+      transportDetails: [
+        {
+          sequence: 1,
+          destination: 'Kamptee, Nagpur, India - 441001',
+        },
+      ],
+    } as any);
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      enquiryId: 'enq-uuid-1',
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+
+    expect(created.enquiryDestination).toBe(
+      'India, Maharashtra, Nagpur, Kamptee, 441001',
+    );
+  });
+
+  it('create() clears the destination when the linked Enquiry has no destination fields', async () => {
+    jest.spyOn(Enquiry, 'findByPk').mockResolvedValue({
+      id: 'enq-uuid-1',
+      partnerId: 1,
+      brokerId: null,
+      transportDetails: [],
+    } as any);
+    const dto = {
+      ...baseDto('sea', 88, 22, [
+        { shipmentNo: 1, shipmentDate: '2026-11-27', quantity: 88, noOfContainers: 4 },
+      ]),
+      enquiryId: 'enq-uuid-1',
+      enquiryDestination: 'Previously entered destination',
+    };
+
+    const created = await service.create(dto, { companyId: 1, userId: 1 });
+
+    expect(created.enquiryDestination).toBe('');
+    expect(created.destinationCountry).toBe('');
+    expect(created.destinationSelectionMode).toBe('enquiry');
+  });
+
   it('create() validates Sum(Shipment Quantities) == Product Quantity and rejects 75.999 vs 76.00', async () => {
     const dto = baseDto('sea', 76, 25.333, [
       { shipmentNo: 1, shipmentDate: '2026-11-26', quantity: 25.333, noOfContainers: 1 },

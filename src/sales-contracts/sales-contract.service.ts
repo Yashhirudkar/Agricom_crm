@@ -24,6 +24,7 @@ import { PurchaseContract } from '../purchase-contracts/models/purchase-contract
 import { PurchaseContractItem } from '../purchase-contracts/models/purchase-contract-item.model';
 import { Enquiry } from '../enquiries/models/enquiry.model';
 import { TransportDetail } from '../enquiries/models/transport-detail.model';
+import { resolveEnquiryDestination } from '../enquiries/utils/enquiry-destination.util';
 import { LogisticsService } from '../logistics/services/logistics.service';
 import { PartnerRole } from '../masters/partner-role/partner-role.model';
 
@@ -414,11 +415,42 @@ export class SalesContractService implements OnModuleInit {
 
     if (dto.enquiryId) {
       const eq = await Enquiry.findByPk(dto.enquiryId, {
-        attributes: ['id', 'partnerId', 'brokerId'],
+        attributes: [
+          'id',
+          'partnerId',
+          'brokerId',
+          'destinationCountry',
+          'destinationState',
+          'destinationCity',
+          'destinationPlace',
+          'destinationPort',
+          'destinationZipCode',
+          'podPort',
+        ],
+        include: [
+          {
+            model: TransportDetail,
+            as: 'transportDetails',
+            attributes: [
+              'sequence',
+              'destination',
+              'destinationCountry',
+              'destinationCity',
+              'destinationPlace',
+              'destinationZipCode',
+            ],
+            required: false,
+          },
+        ],
       });
       if (!eq) {
         throw new BadRequestException('Enquiry not found.');
       }
+
+      const destination = resolveEnquiryDestination(eq);
+      dto.destinationSelectionMode = 'enquiry';
+      dto.enquiryDestination = destination.destination;
+      dto.destinationCountry = destination.country;
 
       // A confirmed order's Partner is the buyer. Resolve the sales-contract
       // buyer from the enquiry itself instead of trusting a stale/incorrect
@@ -947,6 +979,11 @@ export class SalesContractService implements OnModuleInit {
           include: [
             { model: Partner, as: 'broker' },
             { model: PartnerRole, as: 'brokerRole' },
+            {
+              model: TransportDetail,
+              as: 'transportDetails',
+              required: false,
+            },
           ],
           required: false,
         },
@@ -989,6 +1026,13 @@ export class SalesContractService implements OnModuleInit {
 
     if (!item) {
       throw new NotFoundException('Sales Contract not found');
+    }
+
+    if (item.enquiryId && item.enquiry) {
+      const destination = resolveEnquiryDestination(item.enquiry);
+      item.setDataValue('destinationSelectionMode', 'enquiry');
+      item.setDataValue('enquiryDestination', destination.destination);
+      item.setDataValue('destinationCountry', destination.country);
     }
 
     if (!item.brokerId && (item as any).enquiry?.brokerId) {

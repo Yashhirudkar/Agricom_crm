@@ -12,6 +12,10 @@ import { Op, Order, QueryTypes } from 'sequelize';
 import { Enquiry } from './models/enquiry.model';
 import { TransportDetail } from './models/transport-detail.model';
 import { EnquiryDestination } from './models/enquiry-destination.model';
+import {
+  EnquiryDestinationField,
+  resolveEnquiryDestination,
+} from './utils/enquiry-destination.util';
 import { isFreightRequiredForIncoterm } from '../masters/shipment-type/utils/incoterm-freight.util';
 import { LogisticsService } from '../logistics/services/logistics.service';
 import { CreateEnquiryDto } from './dto/create-enquiry.dto';
@@ -109,6 +113,32 @@ const INCLUDE_RELATIONS = [
     required: false,
   },
 ];
+
+const ENQUIRY_DESTINATION_FIELDS: EnquiryDestinationField[] = [
+  'destinationCountry',
+  'destinationState',
+  'destinationCity',
+  'destinationPlace',
+  'destinationPort',
+  'podPort',
+  'destinationZipCode',
+];
+
+function getTransportDestinationSignature(details: any): string {
+  if (!Array.isArray(details)) return '[]';
+  return JSON.stringify(
+    details
+      .map((detail) => ({
+        sequence: Number(detail.sequence ?? 1),
+        destination: String(detail.destination || '').trim(),
+        destinationCountry: String(detail.destinationCountry || '').trim(),
+        destinationCity: String(detail.destinationCity || '').trim(),
+        destinationPlace: String(detail.destinationPlace || '').trim(),
+        destinationZipCode: String(detail.destinationZipCode || '').trim(),
+      }))
+      .sort((a, b) => a.sequence - b.sequence),
+  );
+}
 
 function getDestinationCountry(item: any): string {
   const explicitCountry = String(item?.destinationCountry || '').trim();
@@ -273,10 +303,10 @@ export class EnquiriesService {
     const payload = { ...dto };
 
     // Sync destinationPort and podPort
-    if (payload.destinationPort) {
-      payload.podPort = payload.destinationPort;
-    } else if (payload.podPort) {
-      payload.destinationPort = payload.podPort;
+    if (payload.destinationPort !== undefined) {
+      payload.podPort = payload.destinationPort || null;
+    } else if (payload.podPort !== undefined) {
+      payload.destinationPort = payload.podPort || null;
     }
 
     if (payload.shipmentMode) {
@@ -505,11 +535,10 @@ export class EnquiriesService {
         if (
           !item.origin?.trim() ||
           !item.incoterm?.trim() ||
-          !item.destination?.trim() ||
-          !getDestinationCountry(item)
+          !item.destination?.trim()
         ) {
           throw new BadRequestException(
-            `Transport Details row ${idx + 1} must contain Place of Loading (POL), Incoterm, Destination, and Destination Country.`,
+            `Transport Details row ${idx + 1} must contain Place of Loading (POL), Incoterm, and Destination.`,
           );
         }
       }
@@ -1125,14 +1154,9 @@ export class EnquiriesService {
 
     if (dto.transportDetails !== undefined && Array.isArray(dto.transportDetails)) {
       for (const [idx, item] of dto.transportDetails.entries()) {
-        if (
-          !item.origin?.trim() ||
-          !item.incoterm?.trim() ||
-          !item.destination?.trim() ||
-          !getDestinationCountry(item)
-        ) {
+        if (!item.origin?.trim() || !item.incoterm?.trim()) {
           throw new BadRequestException(
-            `Transport Details row ${idx + 1} must contain Place of Loading (POL), Incoterm, Destination, and Destination Country.`,
+            `Transport Details row ${idx + 1} must contain Place of Loading (POL) and Incoterm.`,
           );
         }
       }
@@ -1140,6 +1164,18 @@ export class EnquiriesService {
 
     // Apply normalization to actual delta properties for DB update
     const normalizedDto = this.normalizeLogisticsPayload(dto);
+    const explicitlyUpdatedDestinationFields = new Set(
+      ENQUIRY_DESTINATION_FIELDS.filter((field) =>
+        Object.prototype.hasOwnProperty.call(normalizedDto, field),
+      ),
+    );
+    const transportDestinationChanged =
+      dto.transportDetails !== undefined &&
+      getTransportDestinationSignature(oldEnquiryData.transportDetails) !==
+        getTransportDestinationSignature(dto.transportDetails);
+    const destinationChanged =
+      explicitlyUpdatedDestinationFields.size > 0 ||
+      transportDestinationChanged;
     if (normalizedDto.status === EnquiryStatus.CLOSED) {
       normalizedDto.closureReason =
         normalizedDto.closureReason || (dto as any).closureReason || null;
@@ -1206,6 +1242,33 @@ export class EnquiriesService {
           }));
           await this.transportDetailModel.bulkCreate(detailsToCreate, { transaction });
         }
+      }
+
+      if (destinationChanged) {
+        const destinationSource = {
+          ...enquiry.toJSON(),
+          transportDetails:
+            dto.transportDetails !== undefined
+              ? dto.transportDetails
+              : enquiry.transportDetails,
+        };
+        const destination = resolveEnquiryDestination(
+          destinationSource,
+          explicitlyUpdatedDestinationFields,
+          transportDestinationChanged,
+        );
+        await this.sequelize.models.SalesContract.update(
+          {
+            destinationSelectionMode: 'enquiry',
+            enquiryDestination: destination.destination,
+            destinationCountry: destination.country,
+            updatedBy: user?.userId,
+          },
+          {
+            where: { enquiryId: id, companyId },
+            transaction,
+          },
+        );
       }
 
       if (normalizedDto.status === EnquiryStatus.CONFIRMED) {
@@ -1351,14 +1414,25 @@ export class EnquiriesService {
       ],
     });
     if (details.length > 0) {
-      return details.map((d) => ({
-        id: d.id,
-        sequence: d.sequence,
-        origin: d.origin,
-        incoterm: d.incoterm,
-        destination: d.destination,
-        freightRequired: isFreightRequiredForIncoterm(d.incoterm),
-      }));
+      return details.map((d) => {
+        const legacyDestination = parseLegacyDestination(d.destination);
+        return {
+          id: d.id,
+          sequence: d.sequence,
+          origin: d.origin,
+          incoterm: d.incoterm,
+          destination: d.destination,
+          destinationCountry:
+            d.destinationCountry?.trim() || legacyDestination.destinationCountry,
+          destinationCity:
+            d.destinationCity?.trim() || legacyDestination.destinationCity,
+          destinationPlace:
+            d.destinationPlace?.trim() || legacyDestination.destinationPlace,
+          destinationZipCode:
+            d.destinationZipCode?.trim() || legacyDestination.destinationZipCode,
+          freightRequired: isFreightRequiredForIncoterm(d.incoterm),
+        };
+      });
     }
 
     const eq = await this.enquiryModel.findOne({
@@ -1401,14 +1475,9 @@ export class EnquiriesService {
     }
 
     for (const [idx, item] of transportDetails.entries()) {
-      if (
-        !item.origin?.trim() ||
-        !item.incoterm?.trim() ||
-        !item.destination?.trim() ||
-        !getDestinationCountry(item)
-      ) {
+      if (!item.origin?.trim() || !item.incoterm?.trim()) {
         throw new BadRequestException(
-          `Transport Details row ${idx + 1} must contain Place of Loading (POL), Incoterm, Destination, and Destination Country.`,
+          `Transport Details row ${idx + 1} must contain Place of Loading (POL) and Incoterm.`,
         );
       }
     }
@@ -1439,6 +1508,26 @@ export class EnquiriesService {
         }));
         await this.transportDetailModel.bulkCreate(toCreate, { transaction });
       }
+
+      const destination = resolveEnquiryDestination(
+        {
+          ...enquiry.toJSON(),
+          transportDetails,
+        },
+        new Set(),
+        true,
+      );
+      await this.sequelize.models.SalesContract.update(
+        {
+          destinationSelectionMode: 'enquiry',
+          enquiryDestination: destination.destination,
+          destinationCountry: destination.country,
+        },
+        {
+          where: { enquiryId, companyId },
+          transaction,
+        },
+      );
     });
 
     const hasFreightRequired = transportDetails.some((td) =>

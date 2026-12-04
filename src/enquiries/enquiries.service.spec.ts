@@ -69,6 +69,283 @@ describe('EnquiriesService.findOne sales-contract prefill', () => {
   });
 });
 
+describe('EnquiriesService.update linked Sales Contract destinations', () => {
+  const makeService = (initialEnquiry: Record<string, any>) => {
+    let enquiry: any;
+    const transportDetailModel = {
+      destroy: jest.fn().mockResolvedValue(0),
+      bulkCreate: jest.fn(async (details: any[]) => {
+        enquiry.transportDetails = details;
+        return details;
+      }),
+      findAll: jest.fn(async () => enquiry.transportDetails || []),
+    };
+    enquiry = {
+      ...initialEnquiry,
+      toJSON: () => ({
+        ...enquiry,
+        transportDetails: (enquiry.transportDetails || []).map((detail: any) => ({
+          ...detail,
+        })),
+      }),
+      update: jest.fn(async (values: Record<string, any>) => {
+        Object.assign(enquiry, values);
+        return enquiry;
+      }),
+      reload: jest.fn(async () => enquiry),
+    };
+    const salesContractModel = {
+      findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue([2]),
+    };
+    const activityService = {
+      logPriceChange: jest.fn().mockResolvedValue(undefined),
+      createActivity: jest.fn().mockResolvedValue(undefined),
+    };
+    const logisticsService = {
+      syncLogisticsRoutesForEnquiry: jest.fn().mockResolvedValue([]),
+    };
+    const sequelize = {
+      models: { SalesContract: salesContractModel },
+      transaction: jest.fn(async (callback: (transaction: object) => unknown) =>
+        callback({ id: 'transaction' }),
+      ),
+    };
+    const service = new EnquiriesService(
+      {} as any,
+      transportDetailModel as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      sequelize as any,
+      {} as any,
+      {} as any,
+      { server: { emit: jest.fn() } } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      activityService as any,
+      logisticsService as any,
+    );
+
+    jest.spyOn(service, 'findOne').mockResolvedValue(enquiry);
+    jest
+      .spyOn(service as any, 'validateCommercials')
+      .mockImplementation(() => undefined);
+    jest
+      .spyOn(service, 'notifyTransportTeam')
+      .mockResolvedValue(undefined);
+
+    return { service, enquiry, salesContractModel };
+  };
+
+  it('returns structured route fields for Sales Contract destination prefill', async () => {
+    const { service } = makeService({
+      id: 'enquiry-id',
+      transportDetails: [
+        {
+          sequence: 1,
+          origin: 'Mumbai',
+          incoterm: 'FCA',
+          destination: 'SODA, ASHTI, INDIA',
+          destinationCountry: 'INDIA',
+          destinationCity: 'ASHTI',
+          destinationPlace: 'SODA',
+          destinationZipCode: '440001',
+        },
+      ],
+    });
+
+    const routes = await service.getTransportDetails('enquiry-id', 7);
+
+    expect(routes[0]).toMatchObject({
+      destinationCountry: 'INDIA',
+      destinationCity: 'ASHTI',
+      destinationPlace: 'SODA',
+      destinationZipCode: '440001',
+    });
+  });
+
+  it('updates every linked contract to the latest structured Enquiry destination', async () => {
+    const { service, salesContractModel } = makeService({
+      id: 'enquiry-id',
+      status: 'NEW',
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [],
+    });
+
+    await service.update(
+      'enquiry-id',
+      {
+        destinationCity: 'Pune',
+        destinationPlace: 'Chakan',
+        destinationZipCode: '410501',
+      } as any,
+      { companyId: 7, userId: 12 },
+    );
+
+    expect(salesContractModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destinationSelectionMode: 'enquiry',
+        enquiryDestination: 'India, Maharashtra, Pune, Chakan, 410501',
+        destinationCountry: 'India',
+        updatedBy: 12,
+      }),
+      expect.objectContaining({
+        where: { enquiryId: 'enquiry-id', companyId: 7 },
+        transaction: { id: 'transaction' },
+      }),
+    );
+  });
+
+  it('clears a destination component in linked contracts when the Enquiry component is cleared', async () => {
+    const { service, salesContractModel } = makeService({
+      id: 'enquiry-id',
+      status: 'NEW',
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [
+        {
+          sequence: 1,
+          destination: 'KAMPTEE, NAGPUR, INDIA - 441001',
+          destinationCountry: 'India',
+          destinationCity: 'Nagpur',
+          destinationPlace: 'Kamptee',
+          destinationZipCode: '441001',
+        },
+      ],
+    });
+
+    await service.update(
+      'enquiry-id',
+      { destinationCity: '' } as any,
+      { companyId: 7, userId: 12 },
+    );
+
+    expect(salesContractModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enquiryDestination: 'India, Maharashtra, Kamptee, 441001',
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it('uses the changed primary transport route when that route is the Enquiry destination source', async () => {
+    const { service, salesContractModel } = makeService({
+      id: 'enquiry-id',
+      status: 'NEW',
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [
+        {
+          sequence: 1,
+          origin: 'Mumbai',
+          incoterm: 'FCA',
+          destination: 'Kamptee, Nagpur, India - 441001',
+          destinationCountry: 'India',
+          destinationCity: 'Nagpur',
+          destinationPlace: 'Kamptee',
+          destinationZipCode: '441001',
+        },
+      ],
+    });
+
+    await service.update(
+      'enquiry-id',
+      {
+        transportDetails: [
+          {
+            sequence: 1,
+            origin: 'Mumbai',
+            incoterm: 'FCA',
+            destination: 'Chakan, Pune, India - 410501',
+            destinationCountry: 'India',
+            destinationCity: 'Pune',
+            destinationPlace: 'Chakan',
+            destinationZipCode: '410501',
+          },
+        ],
+      } as any,
+      { companyId: 7, userId: 12 },
+    );
+
+    expect(salesContractModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enquiryDestination: 'India, Maharashtra, Pune, Chakan, 410501',
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it('synchronizes contracts when Transport Details are updated through their dedicated endpoint', async () => {
+    const { service, salesContractModel } = makeService({
+      id: 'enquiry-id',
+      status: 'NEW',
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [],
+    });
+
+    await service.updateTransportDetails('enquiry-id', 7, [
+      {
+        sequence: 1,
+        origin: 'Mumbai',
+        incoterm: 'FCA',
+        destination: 'Chakan, Pune, India - 410501',
+        destinationCountry: 'India',
+        destinationCity: 'Pune',
+        destinationPlace: 'Chakan',
+        destinationZipCode: '410501',
+      },
+    ]);
+
+    expect(salesContractModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enquiryDestination: 'India, Maharashtra, Pune, Chakan, 410501',
+      }),
+      expect.objectContaining({
+        where: { enquiryId: 'enquiry-id', companyId: 7 },
+      }),
+    );
+  });
+
+  it('does not resynchronize linked contracts when an unrelated Enquiry field changes', async () => {
+    const { service, salesContractModel } = makeService({
+      id: 'enquiry-id',
+      status: 'NEW',
+      destinationCountry: 'India',
+      destinationState: 'Maharashtra',
+      destinationCity: 'Nagpur',
+      destinationPlace: 'Kamptee',
+      destinationZipCode: '441001',
+      transportDetails: [],
+    });
+
+    await service.update(
+      'enquiry-id',
+      { note: 'Updated note' } as any,
+      { companyId: 7, userId: 12 },
+    );
+
+    expect(salesContractModel.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('EnquiriesService.findAll contract filters', () => {
   const makeService = (rowOverrides: Record<string, any> = {}) => {
     const row = {
